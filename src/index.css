@@ -35,6 +35,26 @@
   --shadow-xl: 0 20px 25px -5px rgba(0, 0, 0, 0.3), 0 10px 10px -5px rgba(0, 0, 0, 0.2);
 }
 
+/* Modul Luminos (Light Theme) */
+[data-theme="light"] {
+  --bg-primary: #f1f5f9;
+  --bg-secondary: #ffffff;
+  --bg-tertiary: #e2e8f0;
+  --bg-card: #ffffff;
+  --bg-card-hover: #f8fafc;
+  
+  --border-color: #cbd5e1;
+  --border-highlight: #818cf8;
+  
+  --text-primary: #0f172a;
+  --text-secondary: #475569;
+  --text-muted: #64748b;
+  
+  --primary: #2563eb;
+  --primary-hover: #1d4ed8;
+  --primary-glow: rgba(37, 99, 235, 0.15);
+}
+
 * {
   margin: 0;
   padding: 0;
@@ -628,6 +648,39 @@ input:focus, select:focus, textarea:focus {
   display: flex;
   flex-direction: column;
   gap: 8px;
+}
+
+/* Responsivitate Dispozitive Mobile & Tablete */
+@media (max-width: 768px) {
+  .app-layout {
+    flex-direction: column;
+  }
+  .sidebar {
+    width: 100% !important;
+    max-height: 200px;
+    border-right: none;
+    border-bottom: 1px solid var(--border-color);
+  }
+  .mail-view-container {
+    flex-direction: column;
+  }
+  .mail-list-panel {
+    width: 100% !important;
+    max-height: 40vh;
+    border-right: none;
+    border-bottom: 1px solid var(--border-color);
+  }
+  .mail-reader-panel {
+    flex: 1;
+    height: 60vh;
+  }
+  .navbar-actions {
+    flex-wrap: wrap;
+    gap: 4px;
+  }
+  .navbar-actions button span {
+    display: none;
+  }
 }
 
 .toast {

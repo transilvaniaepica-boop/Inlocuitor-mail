@@ -238,11 +238,41 @@ async function initDatabase() {
       )
     `);
 
+    // 10. AGENDA DE CONTACTE (Globale de la Admin sau Personale)
+    await dbAsync.run(`
+      CREATE TABLE IF NOT EXISTS contacts (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        name TEXT NOT NULL,
+        email TEXT NOT NULL,
+        phone TEXT DEFAULT '',
+        company TEXT DEFAULT '',
+        notes TEXT DEFAULT '',
+        group_name TEXT DEFAULT '',
+        is_global INTEGER DEFAULT 0,
+        user_id INTEGER,
+        created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+        updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
+      )
+    `);
+
+    // 11. DOSARE PERSONALIZATE UTILIZATOR
+    await dbAsync.run(`
+      CREATE TABLE IF NOT EXISTS user_folders (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        user_id INTEGER NOT NULL,
+        name TEXT NOT NULL,
+        color TEXT DEFAULT '#3b82f6',
+        created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+      )
+    `);
+
     // Indexuri
     await dbAsync.run('CREATE INDEX IF NOT EXISTS idx_emails_user ON emails(user_id)');
     await dbAsync.run('CREATE INDEX IF NOT EXISTS idx_emails_user_msg ON emails(user_id, message_id)');
     await dbAsync.run('CREATE INDEX IF NOT EXISTS idx_deleted_emails_user_msg ON deleted_emails(user_id, message_id)');
     await dbAsync.run('CREATE INDEX IF NOT EXISTS idx_deleted_emails_user_uid ON deleted_emails(user_id, uid)');
+    await dbAsync.run('CREATE INDEX IF NOT EXISTS idx_contacts_user ON contacts(user_id, is_global)');
+    await dbAsync.run('CREATE INDEX IF NOT EXISTS idx_contacts_email ON contacts(email)');
 
     // Migrari sigure pentru baze de date existente
     const safeAlter = async (sql) => { try { await dbAsync.run(sql); } catch (_) {} };
@@ -258,6 +288,9 @@ async function initDatabase() {
     await safeAlter('ALTER TABLE users ADD COLUMN imap_host TEXT');
     await safeAlter('ALTER TABLE users ADD COLUMN imap_port INTEGER DEFAULT 993');
     await safeAlter('ALTER TABLE users ADD COLUMN imap_tls INTEGER DEFAULT 1');
+    await safeAlter('ALTER TABLE users ADD COLUMN failed_login_attempts INTEGER DEFAULT 0');
+    await safeAlter('ALTER TABLE users ADD COLUMN locked_until DATETIME');
+
     await safeAlter("ALTER TABLE imap_settings ADD COLUMN smtp_host TEXT DEFAULT 'mail.pbasig.ro'");
     await safeAlter('ALTER TABLE imap_settings ADD COLUMN smtp_port INTEGER DEFAULT 465');
     await safeAlter('ALTER TABLE imap_settings ADD COLUMN smtp_secure INTEGER DEFAULT 1');
@@ -267,7 +300,13 @@ async function initDatabase() {
     await safeAlter("ALTER TABLE imap_settings ADD COLUMN resend_api_key TEXT DEFAULT ''");
     await safeAlter("ALTER TABLE imap_settings ADD COLUMN brevo_api_key TEXT DEFAULT ''");
     await safeAlter("ALTER TABLE imap_settings ADD COLUMN api_sender_email TEXT DEFAULT ''");
+
+    await safeAlter('ALTER TABLE admin_settings ADD COLUMN default_signature TEXT DEFAULT ""');
+
     await safeAlter('ALTER TABLE emails ADD COLUMN user_id INTEGER');
+    await safeAlter('ALTER TABLE emails ADD COLUMN claimed_by_user_id INTEGER');
+    await safeAlter('ALTER TABLE emails ADD COLUMN in_reply_to TEXT');
+    await safeAlter('ALTER TABLE emails ADD COLUMN cc TEXT');
 
     // Initializare parola admin (admin1234)
     const adminRow = await dbAsync.get('SELECT COUNT(*) as count FROM admin_settings');
@@ -360,6 +399,6 @@ async function initDatabase() {
   }
 }
 
-initDatabase();
+const initPromise = initDatabase();
 
-module.exports = { db, dbAsync };
+module.exports = { db, dbAsync, initPromise };

@@ -83,7 +83,7 @@ function requireAdmin(req, res, next) {
 // 1. AUTENTIFICARE UTILIZATORI (Cu suport Google 2FA TOTP)
 // ========================================================
 
-// Pasul 1: Verificare utilizator și parolă
+// Pasul 1: Verificare utilizator și parolă (cu protecție anti brute-force)
 app.post('/api/auth/login', async (req, res) => {
   try {
     const { username, password } = req.body;
@@ -96,10 +96,50 @@ app.post('/api/auth/login', async (req, res) => {
       return res.status(401).json({ error: 'Credențiale incorecte.' });
     }
 
+    // Verificare blocare cont (Anti Brute-Force)
+    if (user.locked_until) {
+      const lockTime = new Date(user.locked_until).getTime();
+      const now = Date.now();
+      if (lockTime > now) {
+        const remainingMinutes = Math.ceil((lockTime - now) / (60 * 1000));
+        return res.status(429).json({ 
+          error: `Contul este temporar blocat din motive de securitate (prea multe încercări eșuate). Vă rugăm să reîncercați peste ${remainingMinutes} minut(e).` 
+        });
+      }
+    }
+
     const passMatch = bcrypt.compareSync(password, user.password_hash);
     if (!passMatch) {
-      return res.status(401).json({ error: 'Credențiale incorecte.' });
+      const attempts = (user.failed_login_attempts || 0) + 1;
+      let lockQuery = 'UPDATE users SET failed_login_attempts = ? WHERE id = ?';
+      let lockParams = [attempts, user.id];
+
+      if (attempts >= 5) {
+        // Blocare timp de 15 minute
+        const lockUntil = new Date(Date.now() + 15 * 60 * 1000).toISOString();
+        lockQuery = 'UPDATE users SET failed_login_attempts = ?, locked_until = ? WHERE id = ?';
+        lockParams = [attempts, lockUntil, user.id];
+        await dbAsync.run('INSERT INTO system_logs (level, message, source) VALUES (?, ?, ?)', [
+          'WARN',
+          `Contul "${user.username}" a fost blocat automat timp de 15 minute (5 încercări eșuate consecutive).`,
+          'SECURITY_BRUTEFORCE'
+        ]);
+      }
+      await dbAsync.run(lockQuery, lockParams);
+
+      if (attempts >= 5) {
+        return res.status(429).json({ 
+          error: 'Contul dvs. a fost blocat pentru 15 minute ca măsură de protecție împotriva atacurilor.' 
+        });
+      }
+
+      return res.status(401).json({ 
+        error: `Credențiale incorecte. Mai aveți ${5 - attempts} încercări înainte de blocarea temporară.` 
+      });
     }
+
+    // Resetare contor incercari esuate la autentificare corecta
+    await dbAsync.run('UPDATE users SET failed_login_attempts = 0, locked_until = NULL WHERE id = ?', [user.id]);
 
     // Dacă utilizatorul are 2FA activat prin Google
     if (user.two_factor_enabled && user.two_factor_secret) {
@@ -359,6 +399,26 @@ app.post('/api/admin/change-password', requireAdmin, async (req, res) => {
     ]);
 
     res.json({ success: true, message: 'Parola de administrare a fost actualizată cu succes!' });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// GET / PUT Semnătură E-mail Globală (Admin)
+app.get('/api/admin/signature', async (req, res) => {
+  try {
+    const row = await dbAsync.get('SELECT default_signature FROM admin_settings WHERE id = 1');
+    res.json({ signature: (row && row.default_signature) || '' });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.put('/api/admin/signature', requireAdmin, async (req, res) => {
+  try {
+    const { signature } = req.body;
+    await dbAsync.run('UPDATE admin_settings SET default_signature = ? WHERE id = 1', [signature || '']);
+    res.json({ success: true, message: 'Semnătura globală a fost salvată!' });
   } catch (err) {
     res.status(500).json({ error: err.message });
   }
@@ -1258,18 +1318,25 @@ app.get('/api/emails', async (req, res) => {
       return res.json({ emails: [] });
     }
 
-    const { hierarchy_id, search, unread, flagged } = req.query;
+    const { hierarchy_id, folder, search, unread, flagged } = req.query;
 
     let query = `
       SELECT e.id, e.message_id, e.folder, e.sender_name, e.sender_email, e.recipient, e.subject, 
              SUBSTR(e.body_text, 1, 150) as body_snippet,
              e.date_received, e.hierarchy_id, e.is_read, e.is_flagged, e.attachments_json,
+             e.claimed_by_user_id, u_claim.display_name as claimed_by_name,
              h.name as hierarchy_name, h.color as hierarchy_color, h.level_depth
       FROM emails e
       LEFT JOIN hierarchy_nodes h ON e.hierarchy_id = h.id
+      LEFT JOIN users u_claim ON e.claimed_by_user_id = u_claim.id
       WHERE (e.user_id = ? OR e.user_id IS NULL)
     `;
     const params = [req.session.userId];
+
+    if (folder && folder.trim() !== '') {
+      query += ' AND e.folder = ?';
+      params.push(folder.trim());
+    }
 
     if (hierarchy_id !== undefined && hierarchy_id !== '') {
       if (hierarchy_id === 'unassigned') {
@@ -1322,9 +1389,12 @@ app.get('/api/emails/:id', async (req, res) => {
   try {
     if (!req.session.userId) return res.status(401).json({ error: 'Neautentificat' });
     const email = await dbAsync.get(`
-      SELECT e.*, h.name as hierarchy_name, h.color as hierarchy_color, h.level_depth
+      SELECT e.*, 
+             h.name as hierarchy_name, h.color as hierarchy_color, h.level_depth,
+             u_claim.display_name as claimed_by_name
       FROM emails e
       LEFT JOIN hierarchy_nodes h ON e.hierarchy_id = h.id
+      LEFT JOIN users u_claim ON e.claimed_by_user_id = u_claim.id
       WHERE e.id = ? AND (e.user_id = ? OR e.user_id IS NULL)
     `, [req.params.id, req.session.userId]);
 
@@ -1558,8 +1628,336 @@ app.delete('/api/admin/delete-exceptions/:id', requireAdmin, async (req, res) =>
 });
 
 // ========================================================
-// 7. JURNALE SISTEM & STATISTICI
+// 6C. AGENDA DE CONTACTE (Globale Admin & Personale)
 // ========================================================
+
+// GET contacte (contactele globale + contactele proprii ale utilizatorului)
+app.get('/api/contacts', async (req, res) => {
+  try {
+    const userId = req.session.userId || 0;
+    const { search, group } = req.query;
+
+    let query = `
+      SELECT c.*, 
+             u.display_name as creator_name
+      FROM contacts c
+      LEFT JOIN users u ON c.user_id = u.id
+      WHERE (c.is_global = 1 OR c.user_id = ?)
+    `;
+    const params = [userId];
+
+    if (group && group.trim() !== '') {
+      query += ' AND c.group_name = ?';
+      params.push(group.trim());
+    }
+
+    if (search && search.trim() !== '') {
+      const s = `%${search.trim()}%`;
+      query += ' AND (c.name LIKE ? OR c.email LIKE ? OR c.phone LIKE ? OR c.company LIKE ?)';
+      params.push(s, s, s, s);
+    }
+
+    query += ' ORDER BY c.is_global DESC, c.name ASC';
+    const contacts = await dbAsync.all(query, params);
+    res.json({ contacts });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// POST adaugare contact
+app.post('/api/contacts', async (req, res) => {
+  try {
+    const { name, email, phone, company, notes, group_name, is_global } = req.body;
+    if (!name || !email) {
+      return res.status(400).json({ error: 'Numele și adresa de e-mail sunt obligatorii.' });
+    }
+
+    const userId = req.session.userId || null;
+    const isAdmin = Boolean(req.session.isAdmin);
+    // Doar adminul poate bifa is_global = 1
+    const globalFlag = (is_global && isAdmin) ? 1 : 0;
+
+    const result = await dbAsync.run(`
+      INSERT INTO contacts (name, email, phone, company, notes, group_name, is_global, user_id)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+    `, [
+      name.trim(),
+      email.trim(),
+      phone ? phone.trim() : '',
+      company ? company.trim() : '',
+      notes ? notes.trim() : '',
+      group_name ? group_name.trim() : '',
+      globalFlag,
+      userId
+    ]);
+
+    res.json({ success: true, id: result.id });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// PUT editare contact
+app.put('/api/contacts/:id', async (req, res) => {
+  try {
+    const { id } = req.params;
+    const { name, email, phone, company, notes, group_name, is_global } = req.body;
+    const userId = req.session.userId || 0;
+    const isAdmin = Boolean(req.session.isAdmin);
+
+    const contact = await dbAsync.get('SELECT * FROM contacts WHERE id = ?', [id]);
+    if (!contact) {
+      return res.status(404).json({ error: 'Contactul nu a fost găsit.' });
+    }
+
+    // Permisiuni: proprietarul sau adminul
+    if (!isAdmin && contact.user_id !== userId) {
+      return res.status(403).json({ error: 'Nu aveți permisiunea de a edita acest contact.' });
+    }
+
+    const globalFlag = isAdmin ? (is_global !== undefined ? (is_global ? 1 : 0) : contact.is_global) : contact.is_global;
+
+    await dbAsync.run(`
+      UPDATE contacts 
+      SET name = ?, email = ?, phone = ?, company = ?, notes = ?, group_name = ?, is_global = ?, updated_at = CURRENT_TIMESTAMP
+      WHERE id = ?
+    `, [
+      name ? name.trim() : contact.name,
+      email ? email.trim() : contact.email,
+      phone !== undefined ? phone.trim() : contact.phone,
+      company !== undefined ? company.trim() : contact.company,
+      notes !== undefined ? notes.trim() : contact.notes,
+      group_name !== undefined ? group_name.trim() : contact.group_name,
+      globalFlag,
+      id
+    ]);
+
+    res.json({ success: true });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// DELETE stergere contact
+app.delete('/api/contacts/:id', async (req, res) => {
+  try {
+    const { id } = req.params;
+    const userId = req.session.userId || 0;
+    const isAdmin = Boolean(req.session.isAdmin);
+
+    const contact = await dbAsync.get('SELECT * FROM contacts WHERE id = ?', [id]);
+    if (!contact) {
+      return res.status(404).json({ error: 'Contactul nu a fost găsit.' });
+    }
+
+    if (!isAdmin && contact.user_id !== userId) {
+      return res.status(403).json({ error: 'Nu aveți permisiunea de a șterge acest contact.' });
+    }
+
+    await dbAsync.run('DELETE FROM contacts WHERE id = ?', [id]);
+    res.json({ success: true });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// Export contacte CSV
+app.get('/api/contacts/export/csv', async (req, res) => {
+  try {
+    const userId = req.session.userId || 0;
+    const contacts = await dbAsync.all(
+      'SELECT name, email, phone, company, group_name, notes FROM contacts WHERE (is_global = 1 OR user_id = ?) ORDER BY name ASC',
+      [userId]
+    );
+
+    let csv = 'Nume,Email,Telefon,Companie,Grup,Note\r\n';
+    contacts.forEach(c => {
+      const escape = (str) => `"${(str || '').replace(/"/g, '""')}"`;
+      csv += `${escape(c.name)},${escape(c.email)},${escape(c.phone)},${escape(c.company)},${escape(c.group_name)},${escape(c.notes)}\r\n`;
+    });
+
+    res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+    res.setHeader('Content-Disposition', 'attachment; filename="contacte-agenda.csv"');
+    res.send('\uFEFF' + csv);
+  } catch (err) {
+    res.status(500).send('Eroare export: ' + err.message);
+  }
+});
+
+// Import contacte din CSV simplu / text
+app.post('/api/contacts/import', async (req, res) => {
+  try {
+    const { items, is_global } = req.body;
+    if (!Array.isArray(items) || items.length === 0) {
+      return res.status(400).json({ error: 'Lista de contacte este goală.' });
+    }
+
+    const userId = req.session.userId || null;
+    const isAdmin = Boolean(req.session.isAdmin);
+    const globalFlag = (is_global && isAdmin) ? 1 : 0;
+
+    let importedCount = 0;
+    for (const item of items) {
+      if (item.name && item.email) {
+        await dbAsync.run(`
+          INSERT INTO contacts (name, email, phone, company, group_name, notes, is_global, user_id)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+        `, [
+          item.name.trim(),
+          item.email.trim(),
+          (item.phone || '').trim(),
+          (item.company || '').trim(),
+          (item.group_name || '').trim(),
+          (item.notes || '').trim(),
+          globalFlag,
+          userId
+        ]);
+        importedCount++;
+      }
+    }
+
+    res.json({ success: true, count: importedCount });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// ========================================================
+// 6D. PRELUARE E-MAILURI ÎN ECHIPĂ (CLAIM / IN-PROGRESS)
+// ========================================================
+
+// Preluare e-mail de catre un utilizator sau eliberare
+app.put('/api/emails/:id/claim', async (req, res) => {
+  try {
+    if (!req.session.userId) {
+      return res.status(401).json({ error: 'Trebuie să fiți autentificat.' });
+    }
+
+    const { id } = req.params;
+    const { release } = req.body; // true daca se elibereaza
+
+    const email = await dbAsync.get('SELECT id, subject, claimed_by_user_id FROM emails WHERE id = ?', [id]);
+    if (!email) {
+      return res.status(404).json({ error: 'E-mailul nu a fost găsit.' });
+    }
+
+    const newClaimId = release ? null : req.session.userId;
+
+    await dbAsync.run('UPDATE emails SET claimed_by_user_id = ? WHERE id = ?', [newClaimId, id]);
+
+    const user = await dbAsync.get('SELECT display_name FROM users WHERE id = ?', [req.session.userId]);
+    const userName = user ? user.display_name : 'Utilizator';
+
+    await dbAsync.run('INSERT INTO system_logs (level, message, source) VALUES (?, ?, ?)', [
+      'INFO',
+      release 
+        ? `E-mailul "${email.subject}" a fost eliberat din preluare de către ${userName}.`
+        : `E-mailul "${email.subject}" a fost preluat spre rezolvare de către ${userName}.`,
+      'EMAIL_CLAIM'
+    ]);
+
+    res.json({ 
+      success: true, 
+      claimed_by_user_id: newClaimId,
+      claimed_by_name: release ? null : userName
+    });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// ========================================================
+// 6E. DESCARCARE MESAJ IN FORMAT .EML
+// ========================================================
+
+app.get('/api/emails/:id/eml', async (req, res) => {
+  try {
+    const { id } = req.params;
+    const email = await dbAsync.get('SELECT * FROM emails WHERE id = ?', [id]);
+    if (!email) {
+      return res.status(404).send('Mesajul nu a fost găsit.');
+    }
+
+    const dateStr = new Date(email.date_received).toUTCString();
+    const emlContent = [
+      `From: "${email.sender_name || email.sender_email}" <${email.sender_email}>`,
+      `To: ${email.recipient}`,
+      email.cc ? `Cc: ${email.cc}` : null,
+      `Subject: ${email.subject || '(fara subiect)'}`,
+      `Date: ${dateStr}`,
+      `Message-ID: <${email.message_id || `msg-${email.id}@local`}>`,
+      `MIME-Version: 1.0`,
+      `Content-Type: text/html; charset=utf-8`,
+      `Content-Transfer-Encoding: 8bit`,
+      ``,
+      email.body_html || `<pre>${(email.body_text || '').replace(/</g, '&lt;')}</pre>`
+    ].filter(line => line !== null).join('\r\n');
+
+    const safeFilename = ((email.subject || 'mesaj').replace(/[^a-zA-Z0-9_\-]/g, '_') || 'email') + '.eml';
+    res.setHeader('Content-Type', 'message/rfc822');
+    res.setHeader('Content-Disposition', `attachment; filename="${safeFilename}"`);
+    res.send(emlContent);
+  } catch (err) {
+    res.status(500).send('Eroare generare .eml: ' + err.message);
+  }
+});
+
+// ========================================================
+// 6F. GESTIUNE DOSARE PERSONALIZATE UTILIZATOR
+// ========================================================
+
+app.get('/api/user/folders', async (req, res) => {
+  try {
+    if (!req.session.userId) return res.json({ folders: [] });
+    const folders = await dbAsync.all('SELECT * FROM user_folders WHERE user_id = ? ORDER BY name ASC', [req.session.userId]);
+    res.json({ folders });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.post('/api/user/folders', async (req, res) => {
+  try {
+    if (!req.session.userId) return res.status(401).json({ error: 'Neautentificat' });
+    const { name, color } = req.body;
+    if (!name || !name.trim()) return res.status(400).json({ error: 'Numele dosarului este obligatoriu.' });
+
+    const result = await dbAsync.run(
+      'INSERT INTO user_folders (user_id, name, color) VALUES (?, ?, ?)',
+      [req.session.userId, name.trim(), color || '#3b82f6']
+    );
+    res.json({ success: true, id: result.id, name: name.trim(), color: color || '#3b82f6' });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.delete('/api/user/folders/:id', async (req, res) => {
+  try {
+    if (!req.session.userId) return res.status(401).json({ error: 'Neautentificat' });
+    await dbAsync.run('DELETE FROM user_folders WHERE id = ? AND user_id = ?', [req.params.id, req.session.userId]);
+    res.json({ success: true });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// Mutare e-mail in dosar (folder)
+app.put('/api/emails/:id/folder', async (req, res) => {
+  try {
+    if (!req.session.userId) return res.status(401).json({ error: 'Neautentificat' });
+    const { folder } = req.body;
+    await dbAsync.run('UPDATE emails SET folder = ? WHERE id = ? AND (user_id = ? OR user_id IS NULL)', [
+      folder || 'INBOX',
+      req.params.id,
+      req.session.userId
+    ]);
+    res.json({ success: true });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
 
 app.get('/api/logs', requireAdmin, async (req, res) => {
   try {

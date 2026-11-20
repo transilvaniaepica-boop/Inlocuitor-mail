@@ -84,12 +84,43 @@ export default function AdminPanel({
   // Stare Parola Admin
   const [currentAdminPass, setCurrentAdminPass] = useState('');
   const [newAdminPass, setNewAdminPass] = useState('');
+  // Stare Semnatura Globala
+  const [globalSignature, setGlobalSignature] = useState('');
 
   useEffect(() => {
     fetchUsers();
     fetchImapSettings();
     fetchDeleteExceptions();
+    fetchGlobalSignature();
   }, []);
+
+  const fetchGlobalSignature = async () => {
+    try {
+      const res = await fetch('/api/admin/signature', { credentials: 'include' });
+      if (res.ok) {
+        const data = await res.json();
+        setGlobalSignature(data.signature || '');
+      }
+    } catch (e) {
+      console.error(e);
+    }
+  };
+
+  const handleSaveSignature = async (e) => {
+    e.preventDefault();
+    try {
+      const res = await fetch('/api/admin/signature', {
+        credentials: 'include',
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ signature: globalSignature })
+      });
+      if (!res.ok) throw new Error('Eroare la salvare semnătură');
+      onShowToast('Semnătura globală a companiei a fost salvată!', 'success');
+    } catch (err) {
+      onShowToast(err.message, 'error');
+    }
+  };
 
   const fetchDeleteExceptions = async () => {
     try {
@@ -663,6 +694,14 @@ export default function AdminPanel({
           >
             <Shield size={16} />
             Excepții de la ștergere
+          </button>
+
+          <button
+            className={`admin-tab ${activeTab === 'signature' ? 'active' : ''}`}
+            onClick={() => setActiveTab('signature')}
+          >
+            <FileText size={16} />
+            Semnătură Globală
           </button>
         </div>
       </div>
@@ -1304,6 +1343,44 @@ export default function AdminPanel({
                 <button type="submit" className="btn btn-admin">
                   <Key size={15} />
                   Actualizează Parola de Administrare
+                </button>
+              </div>
+            </form>
+          </div>
+        )}
+
+        {/* TAB 6: SEMNATURA GLOBALA COMPANIE */}
+        {activeTab === 'signature' && (
+          <div style={{ maxWidth: '750px', margin: '0 auto' }}>
+            <h3 style={{ fontSize: '1.2rem', fontWeight: 700, marginBottom: '6px' }}>Șablon Semnătură Globală E-mail</h3>
+            <p style={{ fontSize: '0.85rem', color: 'var(--text-secondary)', marginBottom: '20px' }}>
+              Configurați o semnătură unificată pentru toți utilizatorii din companie. Aceasta va fi aplicată automat la compunerea și răspunsul la e-mailuri.
+            </p>
+
+            <form onSubmit={handleSaveSignature} style={{ background: 'var(--bg-secondary)', padding: '24px', borderRadius: '10px', border: '1px solid var(--border-color)', display: 'flex', flexDirection: 'column', gap: '16px' }}>
+              <div style={{ background: 'rgba(59, 130, 246, 0.08)', padding: '12px 16px', borderRadius: '6px', fontSize: '0.8rem', color: '#93c5fd', border: '1px solid rgba(59, 130, 246, 0.25)' }}>
+                <strong>Variabile dinamice disponibile:</strong>
+                <ul style={{ margin: '4px 0 0 16px', padding: 0 }}>
+                  <li><code>{'{name}'}</code> &mdash; Numele afișat al utilizatorului expeditor</li>
+                  <li><code>{'{job_title}'}</code> &mdash; Funcția sau departamentul utilizatorului</li>
+                  <li><code>{'{email}'}</code> &mdash; Adresa de e-mail a utilizatorului</li>
+                </ul>
+              </div>
+
+              <div className="form-group">
+                <label className="form-label">Șablon Semnătură (Text / HTML)</label>
+                <textarea
+                  rows={6}
+                  value={globalSignature}
+                  onChange={(e) => setGlobalSignature(e.target.value)}
+                  placeholder={`Cu deosebită stimă,\n{name}\n{job_title}\nE-mail: {email}\nCompania Noastră SRL | Tel: +40 21 000 0000`}
+                  style={{ fontFamily: 'monospace', fontSize: '0.85rem', padding: '12px' }}
+                />
+              </div>
+
+              <div style={{ display: 'flex', justifyContent: 'flex-end', marginTop: '6px' }}>
+                <button type="submit" className="btn btn-primary">
+                  Salvează Semnătura Globală
                 </button>
               </div>
             </form>

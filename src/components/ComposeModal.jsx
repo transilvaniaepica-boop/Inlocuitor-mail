@@ -1,34 +1,117 @@
-import React, { useState, useEffect } from 'react';
-import { X, Send, Paperclip, FileText, CheckCircle2, AlertCircle, Link2, Trash2 } from 'lucide-react';
+import React, { useState, useEffect, useRef } from 'react';
+import { X, Send, Paperclip, FileText, CheckCircle2, AlertCircle, Link2, Trash2, User, Users } from 'lucide-react';
 
-export default function ComposeModal({ isOpen, onClose, onEmailSent, flatHierarchy = [], initialData = null }) {
+export default function ComposeModal({ isOpen, onClose, onEmailSent, flatHierarchy = [], initialData = null, currentUser = null }) {
   const [to, setTo] = useState('');
+  const [cc, setCc] = useState('');
+  const [showCc, setShowCc] = useState(false);
   const [subject, setSubject] = useState('');
   const [bodyText, setBodyText] = useState('');
   const [selectedHierarchyId, setSelectedHierarchyId] = useState('');
-  const [files, setFiles] = useState([]);
   const [uploadedDocs, setUploadedDocs] = useState([]);
   const [isUploading, setIsUploading] = useState(false);
   const [isSending, setIsSending] = useState(false);
   const [statusMsg, setStatusMsg] = useState(null);
 
+  // Autocomplete Contacte
+  const [contacts, setContacts] = useState([]);
+  const [suggestions, setSuggestions] = useState([]);
+  const [activeSuggestionField, setActiveSuggestionField] = useState(null); // 'to' | 'cc'
+  const toInputRef = useRef(null);
+
   useEffect(() => {
+    if (isOpen) {
+      loadContacts();
+      loadSignatureAndSetup();
+    }
+  }, [isOpen, initialData]);
+
+  const loadContacts = async () => {
+    try {
+      const res = await fetch('/api/contacts', { credentials: 'include' });
+      if (res.ok) {
+        const data = await res.json();
+        setContacts(data.contacts || []);
+      }
+    } catch (err) {
+      console.error('Eroare incarcare contacte:', err);
+    }
+  };
+
+  const loadSignatureAndSetup = async () => {
+    let sigText = '';
+    try {
+      const res = await fetch('/api/admin/signature', { credentials: 'include' });
+      if (res.ok) {
+        const data = await res.json();
+        if (data.signature) {
+          sigText = data.signature
+            .replace(/{name}/g, (currentUser && currentUser.displayName) || '')
+            .replace(/{job_title}/g, (currentUser && currentUser.job_title) || '')
+            .replace(/{email}/g, (currentUser && currentUser.email) || '');
+        }
+      }
+    } catch (e) {
+      console.error(e);
+    }
+
     if (initialData) {
       setTo(initialData.to || "");
+      setCc(initialData.cc || "");
+      if (initialData.cc) setShowCc(true);
       setSubject(initialData.subject || "");
-      setBodyText(initialData.bodyText || "");
+      setBodyText(initialData.bodyText || (sigText ? `\n\n--\n${sigText}` : ""));
       setSelectedHierarchyId(initialData.hierarchyId || "");
     } else {
       setTo("");
+      setCc("");
+      setShowCc(false);
       setSubject("");
-      setBodyText("");
+      setBodyText(sigText ? `\n\n--\n${sigText}` : "");
       setSelectedHierarchyId("");
     }
     setUploadedDocs([]);
     setStatusMsg(null);
-  }, [isOpen, initialData]);
+    setSuggestions([]);
+  };
 
   if (!isOpen) return null;
+
+  const handleToChange = (val, field = 'to') => {
+    if (field === 'to') setTo(val);
+    else setCc(val);
+
+    // Cautam ultimul email tastat (dupa virgula)
+    const parts = val.split(',');
+    const currentQuery = parts[parts.length - 1].trim().toLowerCase();
+
+    if (currentQuery.length >= 1) {
+      const matches = contacts.filter(c => 
+        (c.name && c.name.toLowerCase().includes(currentQuery)) ||
+        (c.email && c.email.toLowerCase().includes(currentQuery))
+      );
+      setSuggestions(matches.slice(0, 6));
+      setActiveSuggestionField(field);
+    } else {
+      setSuggestions([]);
+      setActiveSuggestionField(null);
+    }
+  };
+
+  const handleSelectSuggestion = (contact) => {
+    const field = activeSuggestionField || 'to';
+    const currentVal = field === 'to' ? to : cc;
+    const parts = currentVal.split(',');
+    parts.pop(); // eliminam query-ul partial
+    const prefix = parts.length > 0 ? parts.join(', ') + ', ' : '';
+    const completed = `${prefix}${contact.name} <${contact.email}>, `;
+
+    if (field === 'to') setTo(completed);
+    else setCc(completed);
+
+    setSuggestions([]);
+    setActiveSuggestionField(null);
+  };
 
   const handleFileSelect = async (e) => {
     const selected = Array.from(e.target.files);
@@ -146,17 +229,124 @@ export default function ComposeModal({ isOpen, onClose, onEmailSent, flatHierarc
             </div>
           )}
 
-          <div className="form-group" style={{ marginBottom: '12px' }}>
-            <label className="form-label" style={{ fontSize: '0.8rem' }}>Către (Destinatar):</label>
+          <div className="form-group" style={{ marginBottom: '12px', position: 'relative' }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+              <label className="form-label" style={{ fontSize: '0.8rem' }}>Către (Destinatar):</label>
+              {!showCc && (
+                <button
+                  type="button"
+                  onClick={() => setShowCc(true)}
+                  style={{ background: 'none', border: 'none', color: '#60a5fa', fontSize: '0.75rem', cursor: 'pointer', padding: 0 }}
+                >
+                  + Adaugă Cc (Copie)
+                </button>
+              )}
+            </div>
             <input
-              type="email"
+              type="text"
               required
               value={to}
-              onChange={(e) => setTo(e.target.value)}
-              placeholder="client@exemplu.ro, partener@firma.ro"
+              onChange={(e) => handleToChange(e.target.value, 'to')}
+              placeholder="Nume sau email (ex: client@exemplu.ro, coleg@pbasig.ro)..."
               style={{ width: '100%', padding: '8px 12px' }}
+              autoComplete="off"
             />
+
+            {/* Meniu sugestii autocomplete contacte */}
+            {activeSuggestionField === 'to' && suggestions.length > 0 && (
+              <div style={{
+                position: 'absolute',
+                top: '100%',
+                left: 0,
+                right: 0,
+                zIndex: 100,
+                background: 'var(--bg-secondary, #1e293b)',
+                border: '1px solid var(--border-color, #334155)',
+                borderRadius: '6px',
+                boxShadow: '0 8px 16px rgba(0,0,0,0.4)',
+                maxHeight: '180px',
+                overflowY: 'auto'
+              }}>
+                {suggestions.map(c => (
+                  <div
+                    key={c.id}
+                    onClick={() => handleSelectSuggestion(c)}
+                    style={{
+                      padding: '8px 12px',
+                      cursor: 'pointer',
+                      borderBottom: '1px solid rgba(255,255,255,0.05)',
+                      display: 'flex',
+                      justifyContent: 'space-between',
+                      alignItems: 'center',
+                      fontSize: '0.82rem'
+                    }}
+                    onMouseEnter={(e) => e.currentTarget.style.background = 'rgba(59, 130, 246, 0.15)'}
+                    onMouseLeave={(e) => e.currentTarget.style.background = 'transparent'}
+                  >
+                    <div>
+                      <div style={{ fontWeight: 600 }}>{c.name} {c.is_global ? <span style={{ fontSize: '0.68rem', color: '#60a5fa', border: '1px solid #3b82f6', borderRadius: '4px', padding: '1px 4px' }}>Global</span> : ''}</div>
+                      <div style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}>{c.email} {c.company ? `• ${c.company}` : ''}</div>
+                    </div>
+                    <span style={{ fontSize: '0.7rem', color: '#93c5fd' }}>Selectează</span>
+                  </div>
+                ))}
+              </div>
+            )}
           </div>
+
+          {showCc && (
+            <div className="form-group" style={{ marginBottom: '12px', position: 'relative' }}>
+              <label className="form-label" style={{ fontSize: '0.8rem' }}>Cc (Copie):</label>
+              <input
+                type="text"
+                value={cc}
+                onChange={(e) => handleToChange(e.target.value, 'cc')}
+                placeholder="colegi@pbasig.ro, director@pbasig.ro"
+                style={{ width: '100%', padding: '8px 12px' }}
+                autoComplete="off"
+              />
+
+              {activeSuggestionField === 'cc' && suggestions.length > 0 && (
+                <div style={{
+                  position: 'absolute',
+                  top: '100%',
+                  left: 0,
+                  right: 0,
+                  zIndex: 100,
+                  background: 'var(--bg-secondary, #1e293b)',
+                  border: '1px solid var(--border-color, #334155)',
+                  borderRadius: '6px',
+                  boxShadow: '0 8px 16px rgba(0,0,0,0.4)',
+                  maxHeight: '180px',
+                  overflowY: 'auto'
+                }}>
+                  {suggestions.map(c => (
+                    <div
+                      key={c.id}
+                      onClick={() => handleSelectSuggestion(c)}
+                      style={{
+                        padding: '8px 12px',
+                        cursor: 'pointer',
+                        borderBottom: '1px solid rgba(255,255,255,0.05)',
+                        display: 'flex',
+                        justifyContent: 'space-between',
+                        alignItems: 'center',
+                        fontSize: '0.82rem'
+                      }}
+                      onMouseEnter={(e) => e.currentTarget.style.background = 'rgba(59, 130, 246, 0.15)'}
+                      onMouseLeave={(e) => e.currentTarget.style.background = 'transparent'}
+                    >
+                      <div>
+                        <div style={{ fontWeight: 600 }}>{c.name}</div>
+                        <div style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}>{c.email}</div>
+                      </div>
+                      <span style={{ fontSize: '0.7rem', color: '#93c5fd' }}>Selectează</span>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
 
           <div style={{ display: 'grid', gridTemplateColumns: '1.2fr 0.8fr', gap: '12px', marginBottom: '12px' }}>
             <div className="form-group">
@@ -191,7 +381,8 @@ export default function ComposeModal({ isOpen, onClose, onEmailSent, flatHierarc
           <div className="form-group" style={{ marginBottom: '14px' }}>
             <label className="form-label" style={{ fontSize: '0.8rem' }}>Mesaj Text:</label>
             <textarea
-              rows={6}
+              rows={7}
+              spellCheck="true"
               value={bodyText}
               onChange={(e) => setBodyText(e.target.value)}
               placeholder="Scrieți conținutul mesajului aici..."

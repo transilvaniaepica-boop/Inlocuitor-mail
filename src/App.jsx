@@ -7,6 +7,7 @@ import LoginModal from './components/LoginModal.jsx';
 import AdminLoginModal from './components/AdminLoginModal.jsx';
 import ComposeModal from './components/ComposeModal.jsx';
 import UserMailSettingsModal from './components/UserMailSettingsModal.jsx';
+import ContactsModal from './components/ContactsModal.jsx';
 
 export default function App() {
   const [currentUser, setCurrentUser] = useState(null);
@@ -19,16 +20,23 @@ export default function App() {
   const [isComposeOpen, setIsComposeOpen] = useState(false);
   const [composeInitialData, setComposeInitialData] = useState(null);
   const [isUserSettingsOpen, setIsUserSettingsOpen] = useState(false);
+  const [isContactsOpen, setIsContactsOpen] = useState(false);
 
-  // Date E-mail & Ierarhie
+  // Tema Luminoasa / Intunecata
+  const [theme, setTheme] = useState(() => localStorage.getItem('app_theme') || 'dark');
+
+  // Date E-mail & Ierarhie & Dosare
   const [emails, setEmails] = useState([]);
   const [selectedEmail, setSelectedEmail] = useState(null);
   const [selectedHierarchyId, setSelectedHierarchyId] = useState('');
+  const [selectedFolder, setSelectedFolder] = useState('');
+  const [userFolders, setUserFolders] = useState([]);
   const [searchTerm, setSearchTerm] = useState('');
   const [hierarchyTree, setHierarchyTree] = useState([]);
   const [flatHierarchy, setFlatHierarchy] = useState([]);
   const [totalEmailsCount, setTotalEmailsCount] = useState(0);
   const [isSyncing, setIsSyncing] = useState(false);
+  const [isThreaded, setIsThreaded] = useState(false);
 
   // Toast Notificari
   const [toasts, setToasts] = useState([]);
@@ -41,18 +49,28 @@ export default function App() {
     }, 4000);
   };
 
+  useEffect(() => {
+    document.documentElement.setAttribute('data-theme', theme);
+    localStorage.setItem('app_theme', theme);
+  }, [theme]);
+
+  const toggleTheme = () => {
+    setTheme(prev => prev === 'dark' ? 'light' : 'dark');
+  };
+
   // Verificare sesiune utilizator si admin la pornire
   useEffect(() => {
     checkCurrentUser();
     checkAdminSession();
     loadHierarchy();
     loadEmails();
+    loadUserFolders();
   }, []);
 
-  // Reincarcare e-mailuri la schimbarea filtrului ierarhic sau a termenului de cautare
+  // Reincarcare e-mailuri la schimbarea filtrelor
   useEffect(() => {
     loadEmails();
-  }, [selectedHierarchyId, searchTerm]);
+  }, [selectedHierarchyId, selectedFolder, searchTerm]);
 
   const checkCurrentUser = async () => {
     try {
@@ -114,10 +132,88 @@ export default function App() {
     }
   };
 
+  const loadUserFolders = async () => {
+    try {
+      const res = await fetch('/api/user/folders', { credentials: 'include' });
+      if (res.ok) {
+        const data = await res.json();
+        setUserFolders(data.folders || []);
+      }
+    } catch (err) {
+      console.error(err);
+    }
+  };
+
+  const handleCreateFolder = async (folderName) => {
+    try {
+      const res = await fetch('/api/user/folders', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        body: JSON.stringify({ name: folderName })
+      });
+      if (res.ok) {
+        showToast(`Dosarul "${folderName}" a fost creat!`, 'success');
+        loadUserFolders();
+      }
+    } catch (err) {
+      showToast(err.message, 'error');
+    }
+  };
+
+  const handleDeleteFolder = async (folder) => {
+    if (!window.confirm(`Sigur doriți să ștergeți dosarul "${folder.name}"?`)) return;
+    try {
+      const res = await fetch(`/api/user/folders/${folder.id}`, { method: 'DELETE', credentials: 'include' });
+      if (res.ok) {
+        showToast('Dosarul a fost șters.', 'info');
+        if (selectedFolder === folder.name) setSelectedFolder('');
+        loadUserFolders();
+      }
+    } catch (err) {
+      showToast(err.message, 'error');
+    }
+  };
+
+  const handleToggleClaim = async (email) => {
+    const isCurrentlyClaimedByMe = email.claimed_by_user_id === (currentUser && currentUser.id);
+    try {
+      const res = await fetch(`/api/emails/${email.id}/claim`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        body: JSON.stringify({ release: isCurrentlyClaimedByMe })
+      });
+      const data = await res.json();
+      if (res.ok) {
+        showToast(
+          isCurrentlyClaimedByMe ? 'Ați eliberat e-mailul din preluare.' : 'Ați preluat acest e-mail în rezolvare!',
+          'success'
+        );
+        setEmails(prev => prev.map(e => e.id === email.id ? { 
+          ...e, 
+          claimed_by_user_id: data.claimed_by_user_id,
+          claimed_by_name: data.claimed_by_name
+        } : e));
+        if (selectedEmail?.id === email.id) {
+          setSelectedEmail(prev => ({
+            ...prev,
+            claimed_by_user_id: data.claimed_by_user_id,
+            claimed_by_name: data.claimed_by_name
+          }));
+        }
+      }
+    } catch (err) {
+      showToast(err.message, 'error');
+    }
+  };
+
   const loadEmails = async () => {
     try {
       let url = '/api/emails?';
-      if (selectedHierarchyId === 'flagged') {
+      if (selectedFolder) {
+        url += `folder=${encodeURIComponent(selectedFolder)}`;
+      } else if (selectedHierarchyId === 'flagged') {
         url += 'flagged=1';
       } else if (selectedHierarchyId) {
         url += `hierarchy_id=${encodeURIComponent(selectedHierarchyId)}`;
@@ -129,14 +225,27 @@ export default function App() {
       const res = await fetch(url, { credentials: 'include' });
       const data = await res.json();
       if (res.ok) {
-        setEmails(data.emails || []);
-        if (selectedHierarchyId === '' && !searchTerm) {
-          setTotalEmailsCount((data.emails || []).length);
+        let loadedEmails = data.emails || [];
+
+        // Daca este activ modul Threaded, grupam dupa subiect
+        if (isThreaded) {
+          const map = new Map();
+          loadedEmails.forEach(em => {
+            const cleanSubj = (em.subject || '').replace(/^(Re|Fwd):\s*/i, '').trim().toLowerCase();
+            if (!map.has(cleanSubj)) {
+              map.set(cleanSubj, em);
+            }
+          });
+          loadedEmails = Array.from(map.values());
         }
-        if (data.emails && data.emails.length > 0) {
-          // Daca nu avem un email selectat sau cel selectat nu mai este in lista curenta
-          if (!selectedEmail || !data.emails.some(e => e.id === selectedEmail.id)) {
-            handleSelectEmail(data.emails[0]);
+
+        setEmails(loadedEmails);
+        if (selectedHierarchyId === '' && !selectedFolder && !searchTerm) {
+          setTotalEmailsCount(loadedEmails.length);
+        }
+        if (loadedEmails.length > 0) {
+          if (!selectedEmail || !loadedEmails.some(e => e.id === selectedEmail.id)) {
+            handleSelectEmail(loadedEmails[0]);
           }
         } else {
           setSelectedEmail(null);
@@ -297,6 +406,9 @@ export default function App() {
         isSyncing={isSyncing}
         activeView={activeView}
         setActiveView={setActiveView}
+        theme={theme}
+        onToggleTheme={toggleTheme}
+        onOpenContacts={() => setIsContactsOpen(true)}
         onOpenUserSettings={() => {
           if (!currentUser) {
             setLoginModalOpen(true);
@@ -321,8 +433,20 @@ export default function App() {
             <HierarchySidebar
               hierarchyTree={hierarchyTree}
               selectedHierarchyId={selectedHierarchyId}
-              onSelectHierarchy={setSelectedHierarchyId}
+              onSelectHierarchy={(hId) => {
+                setSelectedFolder('');
+                setSelectedHierarchyId(hId);
+              }}
               totalEmailsCount={totalEmailsCount}
+              userFolders={userFolders}
+              selectedFolder={selectedFolder}
+              onSelectFolder={(folderName) => {
+                setSelectedHierarchyId('');
+                setSelectedFolder(folderName);
+              }}
+              onCreateFolder={handleCreateFolder}
+              onDeleteFolder={handleDeleteFolder}
+              onDropEmailOnNode={handleAssignHierarchy}
             />
 
             <MailView
@@ -339,6 +463,9 @@ export default function App() {
               onDeleteEmail={handleDeleteEmail}
               onToggleRead={handleToggleRead}
               onOpenCompose={handleOpenComposeWithData}
+              onToggleClaim={handleToggleClaim}
+              isThreaded={isThreaded}
+              onToggleThreaded={() => setIsThreaded(prev => !prev)}
             />
           </>
         )}
@@ -354,6 +481,17 @@ export default function App() {
         }}
       />
 
+      <ContactsModal
+        isOpen={isContactsOpen}
+        onClose={() => setIsContactsOpen(false)}
+        currentUser={currentUser}
+        isAdmin={isAdmin}
+        onShowToast={showToast}
+        onSelectContact={(c) => {
+          setIsContactsOpen(false);
+          handleOpenComposeWithData({ to: `${c.name} <${c.email}>` });
+        }}
+      />
 
       <ComposeModal
         isOpen={isComposeOpen}
@@ -363,6 +501,7 @@ export default function App() {
         }}
         initialData={composeInitialData}
         flatHierarchy={flatHierarchy}
+        currentUser={currentUser}
         onEmailSent={(msg) => {
           showToast(msg, "success");
           loadEmails();

@@ -1,5 +1,5 @@
 import React from 'react';
-import { Mail, RefreshCw, Settings, Shield, User, LogOut, CheckCircle2, Send, Plus } from 'lucide-react';
+import { Mail, RefreshCw, Settings, Shield, User, LogOut, CheckCircle2, Send, Plus, Users, Moon, Sun } from 'lucide-react';
 
 export default function Navbar({
   user,
@@ -12,7 +12,10 @@ export default function Navbar({
   activeView,
   setActiveView,
   onOpenUserSettings,
-  onOpenCompose
+  onOpenCompose,
+  onOpenContacts,
+  theme = 'dark',
+  onToggleTheme
 }) {
   return (
     <nav className="navbar">
@@ -27,6 +30,27 @@ export default function Navbar({
       </div>
 
       <div className="navbar-actions" style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+        {/* Buton Comutare Tema Zi/Noapte */}
+        <button
+          className="btn btn-secondary btn-sm"
+          onClick={onToggleTheme}
+          title={theme === 'dark' ? "Comută la Modul Luminos (Zi)" : "Comută la Modul Întunecat (Noapte)"}
+          style={{ padding: '6px 9px' }}
+        >
+          {theme === 'dark' ? <Sun size={15} color="#f59e0b" /> : <Moon size={15} color="#60a5fa" />}
+        </button>
+
+        {/* Buton Agenda de Contacte */}
+        <button
+          className="btn btn-secondary btn-sm"
+          onClick={onOpenContacts}
+          title="Agendă de contacte (personale & companie)"
+          style={{ display: 'flex', alignItems: 'center', gap: '5px' }}
+        >
+          <Users size={14} />
+          <span>Contacte</span>
+        </button>
+
         {/* Buton Compune Mesaj */}
         <button
           className="btn btn-primary btn-sm"

@@ -2,7 +2,8 @@ import React, { useState } from 'react';
 import { 
   Search, Star, Tag, Paperclip, Calendar, User, 
   Trash2, ChevronLeft, ChevronRight, Reply, Forward, 
-  Download, Mail, CheckCircle2, AlertCircle, PlusCircle, ExternalLink, Link2, Eye, EyeOff
+  Download, Mail, CheckCircle2, AlertCircle, PlusCircle, ExternalLink, Link2, Eye, EyeOff,
+  UserCheck, UserX, FileDown, MessageSquare
 } from 'lucide-react';
 
 export default function MailView({
@@ -18,7 +19,11 @@ export default function MailView({
   onToggleStar,
   onDeleteEmail,
   onOpenCompose,
-  onToggleRead
+  onToggleRead,
+  onToggleClaim,
+  onDragStartEmail,
+  isThreaded = false,
+  onToggleThreaded
 }) {
     if (!currentUser) {
     return (
@@ -138,46 +143,70 @@ export default function MailView({
           </div>
 
           {/* Filtre rapide */}
-          <div style={{ display: 'flex', gap: '6px', fontSize: '0.75rem' }}>
-            <button
-              onClick={() => setFilterType('all')}
-              style={{
-                background: filterType === 'all' ? 'rgba(59, 130, 246, 0.2)' : 'transparent',
-                border: `1px solid ${filterType === 'all' ? '#3b82f6' : 'rgba(255,255,255,0.1)'}`,
-                color: filterType === 'all' ? '#93c5fd' : 'var(--text-muted)',
-                borderRadius: '4px',
-                padding: '3px 8px',
-                cursor: 'pointer'
-              }}
-            >
-              Toate ({emails.length})
-            </button>
-            <button
-              onClick={() => setFilterType('unread')}
-              style={{
-                background: filterType === 'unread' ? 'rgba(59, 130, 246, 0.2)' : 'transparent',
-                border: `1px solid ${filterType === 'unread' ? '#3b82f6' : 'rgba(255,255,255,0.1)'}`,
-                color: filterType === 'unread' ? '#93c5fd' : 'var(--text-muted)',
-                borderRadius: '4px',
-                padding: '3px 8px',
-                cursor: 'pointer'
-              }}
-            >
-              Necitite ({emails.filter(e => !e.is_read).length})
-            </button>
-            <button
-              onClick={() => setFilterType('starred')}
-              style={{
-                background: filterType === 'starred' ? 'rgba(245, 158, 11, 0.2)' : 'transparent',
-                border: `1px solid ${filterType === 'starred' ? '#f59e0b' : 'rgba(255,255,255,0.1)'}`,
-                color: filterType === 'starred' ? '#fcd34d' : 'var(--text-muted)',
-                borderRadius: '4px',
-                padding: '3px 8px',
-                cursor: 'pointer'
-              }}
-            >
-              Importante ({emails.filter(e => e.is_flagged).length})
-            </button>
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+            <div style={{ display: 'flex', gap: '6px', fontSize: '0.75rem' }}>
+              <button
+                onClick={() => setFilterType('all')}
+                style={{
+                  background: filterType === 'all' ? 'rgba(59, 130, 246, 0.2)' : 'transparent',
+                  border: `1px solid ${filterType === 'all' ? '#3b82f6' : 'rgba(255,255,255,0.1)'}`,
+                  color: filterType === 'all' ? '#93c5fd' : 'var(--text-muted)',
+                  borderRadius: '4px',
+                  padding: '3px 8px',
+                  cursor: 'pointer'
+                }}
+              >
+                Toate ({emails.length})
+              </button>
+              <button
+                onClick={() => setFilterType('unread')}
+                style={{
+                  background: filterType === 'unread' ? 'rgba(59, 130, 246, 0.2)' : 'transparent',
+                  border: `1px solid ${filterType === 'unread' ? '#3b82f6' : 'rgba(255,255,255,0.1)'}`,
+                  color: filterType === 'unread' ? '#93c5fd' : 'var(--text-muted)',
+                  borderRadius: '4px',
+                  padding: '3px 8px',
+                  cursor: 'pointer'
+                }}
+              >
+                Necitite ({emails.filter(e => !e.is_read).length})
+              </button>
+              <button
+                onClick={() => setFilterType('starred')}
+                style={{
+                  background: filterType === 'starred' ? 'rgba(245, 158, 11, 0.2)' : 'transparent',
+                  border: `1px solid ${filterType === 'starred' ? '#f59e0b' : 'rgba(255,255,255,0.1)'}`,
+                  color: filterType === 'starred' ? '#fcd34d' : 'var(--text-muted)',
+                  borderRadius: '4px',
+                  padding: '3px 8px',
+                  cursor: 'pointer'
+                }}
+              >
+                Importante ({emails.filter(e => e.is_flagged).length})
+              </button>
+            </div>
+
+            {onToggleThreaded && (
+              <button
+                onClick={onToggleThreaded}
+                title={isThreaded ? "Dezactivează gruparea pe conversații" : "Grupează mesaje pe conversații (Threaded)"}
+                style={{
+                  background: isThreaded ? 'rgba(168, 85, 247, 0.2)' : 'transparent',
+                  border: `1px solid ${isThreaded ? '#a855f7' : 'rgba(255,255,255,0.1)'}`,
+                  color: isThreaded ? '#d8b4fe' : 'var(--text-muted)',
+                  borderRadius: '4px',
+                  padding: '3px 8px',
+                  fontSize: '0.72rem',
+                  cursor: 'pointer',
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: '4px'
+                }}
+              >
+                <MessageSquare size={12} />
+                <span>Conversații</span>
+              </button>
+            )}
           </div>
         </div>
 
@@ -190,8 +219,14 @@ export default function MailView({
             filteredEmails.map(email => (
               <div
                 key={email.id}
+                draggable="true"
+                onDragStart={(e) => {
+                  e.dataTransfer.setData('text/plain', email.id.toString());
+                  if (onDragStartEmail) onDragStartEmail(email);
+                }}
                 className={`mail-card ${email.is_read ? '' : 'unread'} ${selectedEmail?.id === email.id ? 'selected' : ''}`}
                 onClick={() => onSelectEmail(email)}
+                style={{ cursor: 'grab' }}
               >
                 <div className="mail-card-header">
                   <span className="mail-sender">{email.sender_name || email.sender_email}</span>
@@ -237,20 +272,39 @@ export default function MailView({
                   </div>
                 )}
 
-                {email.hierarchy_name && (
-                  <span
-                    className="hierarchy-tag"
-                    style={{
-                      backgroundColor: `${email.hierarchy_color || '#3b82f6'}20`,
-                      color: email.hierarchy_color || '#60a5fa',
-                      border: `1px solid ${email.hierarchy_color || '#3b82f6'}40`,
-                      marginTop: '4px'
-                    }}
-                  >
-                    <Tag size={10} />
-                    Nv.{email.level_depth}: {email.hierarchy_name}
-                  </span>
-                )}
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginTop: '4px', gap: '6px', flexWrap: 'wrap' }}>
+                  {email.hierarchy_name ? (
+                    <span
+                      className="hierarchy-tag"
+                      style={{
+                        backgroundColor: `${email.hierarchy_color || '#3b82f6'}20`,
+                        color: email.hierarchy_color || '#60a5fa',
+                        border: `1px solid ${email.hierarchy_color || '#3b82f6'}40`,
+                        margin: 0
+                      }}
+                    >
+                      <Tag size={10} />
+                      Nv.{email.level_depth}: {email.hierarchy_name}
+                    </span>
+                  ) : <span />}
+
+                  {email.claimed_by_name && (
+                    <span style={{
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: '4px',
+                      fontSize: '0.7rem',
+                      padding: '1px 6px',
+                      borderRadius: '4px',
+                      background: 'rgba(16, 185, 129, 0.15)',
+                      color: '#86efac',
+                      border: '1px solid rgba(16, 185, 129, 0.3)'
+                    }}>
+                      <UserCheck size={11} />
+                      <span>Preluat: {email.claimed_by_name}</span>
+                    </span>
+                  )}
+                </div>
               </div>
             ))
           )}
@@ -319,6 +373,27 @@ export default function MailView({
 
                 <button
                   className="btn btn-secondary"
+                  onClick={() => {
+                    // Adunam expeditorul + recipientul original + cc-ul daca exista
+                    const allRecipients = [selectedEmail.sender_email, selectedEmail.recipient, selectedEmail.cc]
+                      .filter(Boolean)
+                      .join(', ');
+                    onOpenCompose && onOpenCompose({
+                      to: selectedEmail.sender_email,
+                      cc: selectedEmail.recipient,
+                      subject: `Re: ${selectedEmail.subject || ''}`,
+                      bodyText: `\n\n--- În data de ${new Date(selectedEmail.date_received).toLocaleString('ro-RO')}, ${selectedEmail.sender_name || selectedEmail.sender_email} a scris: ---\n> ${selectedEmail.body_text || ''}`
+                    });
+                  }}
+                  title="Răspunde tuturor participanților"
+                  style={{ padding: '6px 10px', fontSize: '0.8rem', display: 'flex', alignItems: 'center', gap: '5px' }}
+                >
+                  <Reply size={15} style={{ strokeWidth: 2.5 }} />
+                  <span>Răspunde Tuturor</span>
+                </button>
+
+                <button
+                  className="btn btn-secondary"
                   onClick={() => onOpenCompose && onOpenCompose({
                     subject: `Fwd: ${selectedEmail.subject || ''}`,
                     bodyText: `\n\n---------- Mesaj redirecționat ----------\nDe la: ${selectedEmail.sender_name} <${selectedEmail.sender_email}>\nData: ${new Date(selectedEmail.date_received).toLocaleString('ro-RO')}\nSubiect: ${selectedEmail.subject}\nCătre: ${selectedEmail.recipient}\n\n${selectedEmail.body_text || ''}`
@@ -329,6 +404,35 @@ export default function MailView({
                   <Forward size={15} />
                   <span>Redirecționează</span>
                 </button>
+
+                {/* Buton Preluare / Eliberare E-mail in Echipa */}
+                {onToggleClaim && (
+                  <button
+                    className={`btn ${selectedEmail.claimed_by_user_id === (currentUser && currentUser.id) ? 'btn-primary' : 'btn-secondary'}`}
+                    onClick={() => onToggleClaim(selectedEmail)}
+                    title={selectedEmail.claimed_by_name ? `Preluat de: ${selectedEmail.claimed_by_name}. Apasă pentru eliberare.` : 'Preia acest e-mail în lucru'}
+                    style={{ padding: '6px 10px', fontSize: '0.8rem', display: 'flex', alignItems: 'center', gap: '5px' }}
+                  >
+                    {selectedEmail.claimed_by_user_id ? <UserX size={15} /> : <UserCheck size={15} />}
+                    <span>
+                      {selectedEmail.claimed_by_user_id === (currentUser && currentUser.id) 
+                        ? 'Eliberează' 
+                        : (selectedEmail.claimed_by_name ? `Preluat (${selectedEmail.claimed_by_name})` : 'Preia')}
+                    </span>
+                  </button>
+                )}
+
+                {/* Buton Export .EML */}
+                <a
+                  href={`/api/emails/${selectedEmail.id}/eml`}
+                  className="btn btn-secondary"
+                  download
+                  title="Descarcă mesajul complet în format standard .eml"
+                  style={{ textDecoration: 'none', padding: '6px 10px', fontSize: '0.8rem', display: 'flex', alignItems: 'center', gap: '5px', color: 'inherit' }}
+                >
+                  <FileDown size={15} />
+                  <span>.EML</span>
+                </a>
 
                 <button
                   className="btn btn-secondary"
