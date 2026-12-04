@@ -160,6 +160,7 @@ async function initDatabase() {
         sort_order INTEGER DEFAULT 0,
         color TEXT DEFAULT '#3b82f6',
         icon TEXT DEFAULT 'folder',
+        signature TEXT DEFAULT '',
         created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
         updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
       )
@@ -302,6 +303,7 @@ async function initDatabase() {
     await safeAlter("ALTER TABLE imap_settings ADD COLUMN api_sender_email TEXT DEFAULT ''");
 
     await safeAlter('ALTER TABLE admin_settings ADD COLUMN default_signature TEXT DEFAULT ""');
+    await safeAlter("ALTER TABLE hierarchy_nodes ADD COLUMN signature TEXT DEFAULT ''");
 
     await safeAlter('ALTER TABLE emails ADD COLUMN user_id INTEGER');
     await safeAlter('ALTER TABLE emails ADD COLUMN claimed_by_user_id INTEGER');

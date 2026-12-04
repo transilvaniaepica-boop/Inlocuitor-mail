@@ -19,6 +19,11 @@ export default function ComposeModal({ isOpen, onClose, onEmailSent, flatHierarc
   const [activeSuggestionField, setActiveSuggestionField] = useState(null); // 'to' | 'cc'
   const toInputRef = useRef(null);
 
+  // Semnaturi per nivel ierarhic + fallback global
+  const [sigConfig, setSigConfig] = useState({ defaultSignature: '', hierarchySignatures: {} });
+  const [activeSignatureLabel, setActiveSignatureLabel] = useState('');
+  const lastAppliedSigBlockRef = useRef('');
+
   useEffect(() => {
     if (isOpen) {
       loadContacts();
@@ -38,41 +43,119 @@ export default function ComposeModal({ isOpen, onClose, onEmailSent, flatHierarc
     }
   };
 
+  const resolveSignatureForHierarchy = (targetHId, configObj) => {
+    const defaultSig = configObj.defaultSignature || '';
+    const hSigs = configObj.hierarchySignatures || {};
+
+    let currentId = targetHId ? String(targetHId) : '';
+    const visited = new Set();
+    let template = '';
+    let sourceLabel = '';
+
+    while (currentId && !visited.has(currentId)) {
+      visited.add(currentId);
+      const node = flatHierarchy.find(n => String(n.id) === currentId);
+      const nodeSig = hSigs[currentId];
+      if (nodeSig && nodeSig.trim() !== '') {
+        template = nodeSig;
+        sourceLabel = node ? `${node.name} (Nv.${node.level_depth})` : `Nivel #${currentId}`;
+        break;
+      }
+      currentId = (node && node.parent_id) ? String(node.parent_id) : '';
+    }
+
+    if (!template && defaultSig && defaultSig.trim() !== '') {
+      template = defaultSig;
+      sourceLabel = 'Globală implicită';
+    }
+
+    if (!template) {
+      return { formatted: '', block: '', sourceLabel: '' };
+    }
+
+    const activeNode = flatHierarchy.find(n => String(n.id) === String(targetHId));
+    const formatted = template
+      .replace(/{name}/g, (currentUser && (currentUser.displayName || currentUser.display_name)) || '')
+      .replace(/{job_title}/g, (currentUser && (currentUser.jobTitle || currentUser.job_title)) || '')
+      .replace(/{email}/g, (currentUser && currentUser.email) || '')
+      .replace(/{hierarchy}/g, (activeNode && activeNode.name) || (currentUser && currentUser.hierarchyName) || '');
+
+    return {
+      formatted,
+      block: `\n\n--\n${formatted}`,
+      sourceLabel
+    };
+  };
+
   const loadSignatureAndSetup = async () => {
-    let sigText = '';
+    let loadedConfig = { defaultSignature: '', hierarchySignatures: {} };
     try {
       const res = await fetch('/api/admin/signature', { credentials: 'include' });
       if (res.ok) {
         const data = await res.json();
-        if (data.signature) {
-          sigText = data.signature
-            .replace(/{name}/g, (currentUser && currentUser.displayName) || '')
-            .replace(/{job_title}/g, (currentUser && currentUser.job_title) || '')
-            .replace(/{email}/g, (currentUser && currentUser.email) || '');
-        }
+        loadedConfig = {
+          defaultSignature: data.signature || '',
+          hierarchySignatures: data.hierarchySignatures || {}
+        };
       }
     } catch (e) {
       console.error(e);
     }
+    setSigConfig(loadedConfig);
+
+    const initialHId = (initialData && initialData.hierarchyId)
+      ? String(initialData.hierarchyId)
+      : (currentUser && currentUser.hierarchyId ? String(currentUser.hierarchyId) : '');
+
+    const resolved = resolveSignatureForHierarchy(initialHId, loadedConfig);
+    setActiveSignatureLabel(resolved.sourceLabel);
+    lastAppliedSigBlockRef.current = resolved.block;
 
     if (initialData) {
       setTo(initialData.to || "");
       setCc(initialData.cc || "");
-      if (initialData.cc) setShowCc(true);
+      setShowCc(Boolean(initialData.cc));
       setSubject(initialData.subject || "");
-      setBodyText(initialData.bodyText || (sigText ? `\n\n--\n${sigText}` : ""));
-      setSelectedHierarchyId(initialData.hierarchyId || "");
+      setSelectedHierarchyId(initialHId);
+      if (initialData.bodyText) {
+        setBodyText(resolved.block ? `${resolved.block}${initialData.bodyText}` : initialData.bodyText);
+      } else {
+        setBodyText(resolved.block || "");
+      }
     } else {
       setTo("");
       setCc("");
       setShowCc(false);
       setSubject("");
-      setBodyText(sigText ? `\n\n--\n${sigText}` : "");
-      setSelectedHierarchyId("");
+      setSelectedHierarchyId(initialHId);
+      setBodyText(resolved.block || "");
     }
     setUploadedDocs([]);
     setStatusMsg(null);
     setSuggestions([]);
+  };
+
+  const handleHierarchyChange = (newHId) => {
+    setSelectedHierarchyId(newHId);
+    const effectiveHId = newHId || (currentUser && currentUser.hierarchyId ? String(currentUser.hierarchyId) : '');
+    const resolved = resolveSignatureForHierarchy(effectiveHId, sigConfig);
+    setActiveSignatureLabel(resolved.sourceLabel);
+
+    const prevBlock = lastAppliedSigBlockRef.current;
+    const nextBlock = resolved.block;
+
+    if (prevBlock !== nextBlock) {
+      setBodyText(prevBody => {
+        if (prevBlock && prevBody.includes(prevBlock)) {
+          return prevBody.replace(prevBlock, nextBlock);
+        }
+        if (nextBlock) {
+          return prevBody ? `${prevBody}${nextBlock}` : nextBlock;
+        }
+        return prevBody;
+      });
+      lastAppliedSigBlockRef.current = nextBlock;
+    }
   };
 
   if (!isOpen) return null;
@@ -365,13 +448,13 @@ export default function ComposeModal({ isOpen, onClose, onEmailSent, flatHierarc
               <label className="form-label" style={{ fontSize: '0.8rem' }}>Nivel Ierarhic Asociat:</label>
               <select
                 value={selectedHierarchyId}
-                onChange={(e) => setSelectedHierarchyId(e.target.value)}
+                onChange={(e) => handleHierarchyChange(e.target.value)}
                 style={{ width: '100%', padding: '8px 12px' }}
               >
                 <option value="">-- Fără asignare --</option>
                 {flatHierarchy.map(node => (
                   <option key={node.id} value={node.id}>
-                    {' '.repeat((node.level_depth - 1) * 2)}[Niv. {node.level_depth}] {node.name}
+                    {'\u00a0'.repeat((node.level_depth - 1) * 2)}[Niv. {node.level_depth}] {node.name}
                   </option>
                 ))}
               </select>
@@ -379,7 +462,14 @@ export default function ComposeModal({ isOpen, onClose, onEmailSent, flatHierarc
           </div>
 
           <div className="form-group" style={{ marginBottom: '14px' }}>
-            <label className="form-label" style={{ fontSize: '0.8rem' }}>Mesaj Text:</label>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+              <label className="form-label" style={{ fontSize: '0.8rem' }}>Mesaj Text:</label>
+              {activeSignatureLabel && (
+                <span style={{ fontSize: '0.72rem', color: '#86efac' }}>
+                  Semnătură aplicată: <strong>{activeSignatureLabel}</strong>
+                </span>
+              )}
+            </div>
             <textarea
               rows={7}
               spellCheck="true"

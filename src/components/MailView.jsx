@@ -362,6 +362,7 @@ export default function MailView({
                   onClick={() => onOpenCompose && onOpenCompose({
                     to: selectedEmail.sender_email,
                     subject: `Re: ${selectedEmail.subject || ''}`,
+                    hierarchyId: selectedEmail.hierarchy_id ? String(selectedEmail.hierarchy_id) : '',
                     bodyText: `\n\n--- În data de ${new Date(selectedEmail.date_received).toLocaleString('ro-RO')}, ${selectedEmail.sender_name || selectedEmail.sender_email} a scris: ---\n> ${selectedEmail.body_text || ''}`
                   })}
                   title="Răspunde expeditorului"
@@ -374,14 +375,11 @@ export default function MailView({
                 <button
                   className="btn btn-secondary"
                   onClick={() => {
-                    // Adunam expeditorul + recipientul original + cc-ul daca exista
-                    const allRecipients = [selectedEmail.sender_email, selectedEmail.recipient, selectedEmail.cc]
-                      .filter(Boolean)
-                      .join(', ');
                     onOpenCompose && onOpenCompose({
                       to: selectedEmail.sender_email,
                       cc: selectedEmail.recipient,
                       subject: `Re: ${selectedEmail.subject || ''}`,
+                      hierarchyId: selectedEmail.hierarchy_id ? String(selectedEmail.hierarchy_id) : '',
                       bodyText: `\n\n--- În data de ${new Date(selectedEmail.date_received).toLocaleString('ro-RO')}, ${selectedEmail.sender_name || selectedEmail.sender_email} a scris: ---\n> ${selectedEmail.body_text || ''}`
                     });
                   }}
@@ -396,6 +394,7 @@ export default function MailView({
                   className="btn btn-secondary"
                   onClick={() => onOpenCompose && onOpenCompose({
                     subject: `Fwd: ${selectedEmail.subject || ''}`,
+                    hierarchyId: selectedEmail.hierarchy_id ? String(selectedEmail.hierarchy_id) : '',
                     bodyText: `\n\n---------- Mesaj redirecționat ----------\nDe la: ${selectedEmail.sender_name} <${selectedEmail.sender_email}>\nData: ${new Date(selectedEmail.date_received).toLocaleString('ro-RO')}\nSubiect: ${selectedEmail.subject}\nCătre: ${selectedEmail.recipient}\n\n${selectedEmail.body_text || ''}`
                   })}
                   title="Redirecționează mesajul"

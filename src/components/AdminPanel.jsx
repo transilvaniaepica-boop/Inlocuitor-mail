@@ -84,8 +84,11 @@ export default function AdminPanel({
   // Stare Parola Admin
   const [currentAdminPass, setCurrentAdminPass] = useState('');
   const [newAdminPass, setNewAdminPass] = useState('');
-  // Stare Semnatura Globala
+  // Stare Semnatura Globala & pe Nivele Ierarhice
   const [globalSignature, setGlobalSignature] = useState('');
+  const [hierarchySignatures, setHierarchySignatures] = useState({});
+  const [selectedSigNodeId, setSelectedSigNodeId] = useState('global');
+  const [isSavingSig, setIsSavingSig] = useState(false);
 
   useEffect(() => {
     fetchUsers();
@@ -100,23 +103,78 @@ export default function AdminPanel({
       if (res.ok) {
         const data = await res.json();
         setGlobalSignature(data.signature || '');
+        setHierarchySignatures(data.hierarchySignatures || {});
       }
     } catch (e) {
       console.error(e);
     }
   };
 
-  const handleSaveSignature = async (e) => {
-    e.preventDefault();
+  const handleSaveCurrentScopeSignature = async (e) => {
+    if (e) e.preventDefault();
+    setIsSavingSig(true);
+    try {
+      const payload = selectedSigNodeId === 'global'
+        ? { signature: globalSignature }
+        : { hierarchyId: selectedSigNodeId, signature: hierarchySignatures[selectedSigNodeId] || '' };
+
+      const res = await fetch('/api/admin/signature', {
+        credentials: 'include',
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload)
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Eroare la salvare semnătură');
+      onShowToast(data.message || 'Semnătura a fost salvată!', 'success');
+      if (onReloadHierarchy) onReloadHierarchy();
+    } catch (err) {
+      onShowToast(err.message, 'error');
+    } finally {
+      setIsSavingSig(false);
+    }
+  };
+
+  const handleSaveAllSignatures = async () => {
+    setIsSavingSig(true);
     try {
       const res = await fetch('/api/admin/signature', {
         credentials: 'include',
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ signature: globalSignature })
+        body: JSON.stringify({
+          signature: globalSignature,
+          hierarchySignatures
+        })
       });
-      if (!res.ok) throw new Error('Eroare la salvare semnătură');
-      onShowToast('Semnătura globală a companiei a fost salvată!', 'success');
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Eroare la salvarea semnăturilor');
+      onShowToast('Toate modelele de semnătură (globală și pe nivele) au fost salvate!', 'success');
+      if (onReloadHierarchy) onReloadHierarchy();
+    } catch (err) {
+      onShowToast(err.message, 'error');
+    } finally {
+      setIsSavingSig(false);
+    }
+  };
+
+  const handleResetNodeSignature = async (nodeId) => {
+    setHierarchySignatures(prev => {
+      const next = { ...prev };
+      delete next[nodeId];
+      return next;
+    });
+    try {
+      const res = await fetch('/api/admin/signature', {
+        credentials: 'include',
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ hierarchyId: nodeId, signature: '' })
+      });
+      if (res.ok) {
+        onShowToast('Semnătura nivelului a fost resetată la modelul moștenit/global.', 'info');
+        if (onReloadHierarchy) onReloadHierarchy();
+      }
     } catch (err) {
       onShowToast(err.message, 'error');
     }
@@ -1349,43 +1407,255 @@ export default function AdminPanel({
           </div>
         )}
 
-        {/* TAB 6: SEMNATURA GLOBALA COMPANIE */}
-        {activeTab === 'signature' && (
-          <div style={{ maxWidth: '750px', margin: '0 auto' }}>
-            <h3 style={{ fontSize: '1.2rem', fontWeight: 700, marginBottom: '6px' }}>Șablon Semnătură Globală E-mail</h3>
-            <p style={{ fontSize: '0.85rem', color: 'var(--text-secondary)', marginBottom: '20px' }}>
-              Configurați o semnătură unificată pentru toți utilizatorii din companie. Aceasta va fi aplicată automat la compunerea și răspunsul la e-mailuri.
-            </p>
+        {/* TAB 6: SEMNATURA GLOBALA COMPANIE & PE NIVELE IERARHICE */}
+        {activeTab === 'signature' && (() => {
+          const selectedNode = selectedSigNodeId === 'global'
+            ? null
+            : flatHierarchy.find(n => String(n.id) === String(selectedSigNodeId));
 
-            <form onSubmit={handleSaveSignature} style={{ background: 'var(--bg-secondary)', padding: '24px', borderRadius: '10px', border: '1px solid var(--border-color)', display: 'flex', flexDirection: 'column', gap: '16px' }}>
-              <div style={{ background: 'rgba(59, 130, 246, 0.08)', padding: '12px 16px', borderRadius: '6px', fontSize: '0.8rem', color: '#93c5fd', border: '1px solid rgba(59, 130, 246, 0.25)' }}>
-                <strong>Variabile dinamice disponibile:</strong>
-                <ul style={{ margin: '4px 0 0 16px', padding: 0 }}>
-                  <li><code>{'{name}'}</code> &mdash; Numele afișat al utilizatorului expeditor</li>
-                  <li><code>{'{job_title}'}</code> &mdash; Funcția sau departamentul utilizatorului</li>
-                  <li><code>{'{email}'}</code> &mdash; Adresa de e-mail a utilizatorului</li>
-                </ul>
-              </div>
+          const getInheritedInfo = (node) => {
+            if (!node) return null;
+            let parentId = node.parent_id;
+            const visited = new Set([node.id]);
+            while (parentId && !visited.has(parentId)) {
+              visited.add(parentId);
+              const pNode = flatHierarchy.find(n => n.id === parentId);
+              if (!pNode) break;
+              const pSig = hierarchySignatures[pNode.id];
+              if (pSig && pSig.trim() !== '') {
+                return { label: `${pNode.name} (Nv.${pNode.level_depth})`, template: pSig };
+              }
+              parentId = pNode.parent_id;
+            }
+            if (globalSignature && globalSignature.trim() !== '') {
+              return { label: 'Semnătura Globală Implicită', template: globalSignature };
+            }
+            return { label: 'Nicio semnătură configurată', template: '' };
+          };
 
-              <div className="form-group">
-                <label className="form-label">Șablon Semnătură (Text / HTML)</label>
-                <textarea
-                  rows={6}
-                  value={globalSignature}
-                  onChange={(e) => setGlobalSignature(e.target.value)}
-                  placeholder={`Cu deosebită stimă,\n{name}\n{job_title}\nE-mail: {email}\nCompania Noastră SRL | Tel: +40 21 000 0000`}
-                  style={{ fontFamily: 'monospace', fontSize: '0.85rem', padding: '12px' }}
-                />
-              </div>
+          const renderSigTreeList = (nodes, depth = 1) => {
+            if (!nodes || nodes.length === 0) return null;
+            return nodes.map(node => {
+              const isSelected = String(selectedSigNodeId) === String(node.id);
+              const hasCustomSig = Boolean(hierarchySignatures[node.id] && hierarchySignatures[node.id].trim() !== '');
+              return (
+                <React.Fragment key={node.id}>
+                  <div
+                    onClick={() => setSelectedSigNodeId(String(node.id))}
+                    style={{
+                      padding: '8px 10px',
+                      paddingLeft: `${10 + (depth - 1) * 14}px`,
+                      borderRadius: '6px',
+                      cursor: 'pointer',
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'space-between',
+                      gap: '8px',
+                      fontSize: '0.82rem',
+                      background: isSelected ? 'rgba(59, 130, 246, 0.2)' : 'transparent',
+                      border: `1px solid ${isSelected ? '#3b82f6' : 'transparent'}`,
+                      marginBottom: '4px'
+                    }}
+                  >
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '6px', overflow: 'hidden' }}>
+                      <span
+                        className="level-badge"
+                        style={{
+                          backgroundColor: `${node.color || '#3b82f6'}25`,
+                          color: node.color || '#93c5fd',
+                          border: `1px solid ${node.color || '#3b82f6'}50`,
+                          flexShrink: 0
+                        }}
+                      >
+                        Nv.{node.level_depth}
+                      </span>
+                      <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', fontWeight: isSelected ? 600 : 400 }}>
+                        {node.name}
+                      </span>
+                    </div>
+                    {hasCustomSig && (
+                      <span
+                        title="Are model propriu de semnătură"
+                        style={{
+                          width: '8px',
+                          height: '8px',
+                          borderRadius: '50%',
+                          background: '#10b981',
+                          flexShrink: 0
+                        }}
+                      />
+                    )}
+                  </div>
+                  {node.children && node.children.length > 0 && renderSigTreeList(node.children, depth + 1)}
+                </React.Fragment>
+              );
+            });
+          };
 
-              <div style={{ display: 'flex', justifyContent: 'flex-end', marginTop: '6px' }}>
-                <button type="submit" className="btn btn-primary">
-                  Salvează Semnătura Globală
+          const currentText = selectedSigNodeId === 'global'
+            ? globalSignature
+            : (hierarchySignatures[selectedSigNodeId] || '');
+
+          const inherited = selectedNode ? getInheritedInfo(selectedNode) : null;
+
+          return (
+            <div style={{ maxWidth: '1050px', margin: '0 auto' }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: '16px', marginBottom: '20px', flexWrap: 'wrap' }}>
+                <div>
+                  <h3 style={{ fontSize: '1.2rem', fontWeight: 700, marginBottom: '6px' }}>Modele Semnătură E-mail (Global &amp; per Nivel Ierarhic)</h3>
+                  <p style={{ fontSize: '0.85rem', color: 'var(--text-secondary)' }}>
+                    Puteți configura o semnătură globală implicită și câte un model propriu pentru fiecare nivel ierarhic. Dacă un nivel nu are model propriu, moștenește automat modelul nivelului părinte sau semnătura globală.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  className="btn btn-primary"
+                  onClick={handleSaveAllSignatures}
+                  disabled={isSavingSig}
+                >
+                  <Check size={15} />
+                  {isSavingSig ? 'Se salvează...' : 'Salvează Toate Modelele'}
                 </button>
               </div>
-            </form>
-          </div>
-        )}
+
+              <div style={{ display: 'grid', gridTemplateColumns: 'minmax(260px, 320px) 1fr', gap: '20px', alignItems: 'start' }}>
+                {/* Coloana stanga: selector Global + Arbore Nivele */}
+                <div style={{ background: 'var(--bg-secondary)', padding: '14px', borderRadius: '10px', border: '1px solid var(--border-color)' }}>
+                  <div style={{ fontSize: '0.75rem', fontWeight: 700, color: 'var(--text-muted)', textTransform: 'uppercase', marginBottom: '8px' }}>
+                    Implicit (Toată compania)
+                  </div>
+                  <div
+                    onClick={() => setSelectedSigNodeId('global')}
+                    style={{
+                      padding: '9px 10px',
+                      borderRadius: '6px',
+                      cursor: 'pointer',
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'space-between',
+                      fontSize: '0.85rem',
+                      fontWeight: selectedSigNodeId === 'global' ? 600 : 500,
+                      background: selectedSigNodeId === 'global' ? 'rgba(59, 130, 246, 0.2)' : 'rgba(255,255,255,0.03)',
+                      border: `1px solid ${selectedSigNodeId === 'global' ? '#3b82f6' : 'var(--border-color)'}`,
+                      marginBottom: '14px'
+                    }}
+                  >
+                    <span>Semnătură Globală Implicită</span>
+                    {globalSignature && globalSignature.trim() !== '' && (
+                      <span style={{ width: '8px', height: '8px', borderRadius: '50%', background: '#10b981' }} />
+                    )}
+                  </div>
+
+                  <div style={{ fontSize: '0.75rem', fontWeight: 700, color: 'var(--text-muted)', textTransform: 'uppercase', marginBottom: '8px', display: 'flex', justifyContent: 'space-between' }}>
+                    <span>Nivele Ierarhice</span>
+                    <span style={{ color: '#10b981', fontWeight: 500, textTransform: 'none' }}>● configurată</span>
+                  </div>
+
+                  <div style={{ maxHeight: '420px', overflowY: 'auto' }}>
+                    {hierarchyTree && hierarchyTree.length > 0 ? (
+                      renderSigTreeList(hierarchyTree, 1)
+                    ) : (
+                      <div style={{ fontSize: '0.8rem', color: 'var(--text-muted)', padding: '10px' }}>
+                        Nu există nivele ierarhice definite.
+                      </div>
+                    )}
+                  </div>
+                </div>
+
+                {/* Coloana dreapta: Editor model selectat */}
+                <form onSubmit={handleSaveCurrentScopeSignature} style={{ background: 'var(--bg-secondary)', padding: '24px', borderRadius: '10px', border: '1px solid var(--border-color)', display: 'flex', flexDirection: 'column', gap: '16px' }}>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '10px' }}>
+                    <div>
+                      <div style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}>Editare model semnătură pentru:</div>
+                      <h4 style={{ fontSize: '1.05rem', fontWeight: 700, margin: '2px 0 0 0', display: 'flex', alignItems: 'center', gap: '8px' }}>
+                        {selectedNode ? (
+                          <>
+                            <span
+                              className="level-badge"
+                              style={{
+                                backgroundColor: `${selectedNode.color || '#3b82f6'}25`,
+                                color: selectedNode.color || '#93c5fd',
+                                border: `1px solid ${selectedNode.color || '#3b82f6'}50`
+                              }}
+                            >
+                              Nv.{selectedNode.level_depth}
+                            </span>
+                            <span>{selectedNode.name}</span>
+                          </>
+                        ) : (
+                          <span>Semnătură Globală Implicită</span>
+                        )}
+                      </h4>
+                    </div>
+
+                    {selectedNode && currentText.trim() !== '' && (
+                      <button
+                        type="button"
+                        className="btn btn-secondary btn-sm"
+                        onClick={() => handleResetNodeSignature(selectedNode.id)}
+                        title="Șterge modelul propriu al acestui nivel și revino la moștenirea părinte/globală"
+                      >
+                        <Trash2 size={13} />
+                        Revino la implicit
+                      </button>
+                    )}
+                  </div>
+
+                  {selectedNode && currentText.trim() === '' && inherited && (
+                    <div style={{ background: 'rgba(245, 158, 11, 0.08)', padding: '10px 14px', borderRadius: '6px', fontSize: '0.8rem', color: '#fcd34d', border: '1px solid rgba(245, 158, 11, 0.25)', display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
+                      <span>
+                        Acest nivel nu are momentan o semnătură proprie. Se va folosi automat: <strong>{inherited.label}</strong>.
+                      </span>
+                      {inherited.template && (
+                        <button
+                          type="button"
+                          className="btn btn-secondary btn-sm"
+                          onClick={() => setHierarchySignatures(prev => ({ ...prev, [selectedNode.id]: inherited.template }))}
+                        >
+                          Copiază modelul moștenit
+                        </button>
+                      )}
+                    </div>
+                  )}
+
+                  <div style={{ background: 'rgba(59, 130, 246, 0.08)', padding: '12px 16px', borderRadius: '6px', fontSize: '0.8rem', color: '#93c5fd', border: '1px solid rgba(59, 130, 246, 0.25)' }}>
+                    <strong>Variabile dinamice disponibile:</strong>
+                    <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '4px 12px', marginTop: '6px' }}>
+                      <div><code>{'{name}'}</code> &mdash; Numele expeditorului</div>
+                      <div><code>{'{job_title}'}</code> &mdash; Funcția utilizatorului</div>
+                      <div><code>{'{email}'}</code> &mdash; Adresa de e-mail</div>
+                      <div><code>{'{hierarchy}'}</code> &mdash; Denumirea nivelului</div>
+                    </div>
+                  </div>
+
+                  <div className="form-group">
+                    <label className="form-label">Șablon Semnătură</label>
+                    <textarea
+                      rows={7}
+                      value={currentText}
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        if (selectedSigNodeId === 'global') {
+                          setGlobalSignature(val);
+                        } else {
+                          setHierarchySignatures(prev => ({ ...prev, [selectedSigNodeId]: val }));
+                        }
+                      }}
+                      placeholder={`Cu deosebită stimă,\n{name}\n{job_title} | {hierarchy}\nE-mail: {email}\nCompania Noastră SRL | Tel: +40 21 000 0000`}
+                      style={{ fontFamily: 'monospace', fontSize: '0.85rem', padding: '12px' }}
+                    />
+                  </div>
+
+                  <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '10px' }}>
+                    <button type="submit" className="btn btn-primary" disabled={isSavingSig}>
+                      {isSavingSig ? 'Se salvează...' : (selectedNode ? `Salvează Semnătura (${selectedNode.name})` : 'Salvează Semnătura Globală')}
+                    </button>
+                  </div>
+                </form>
+              </div>
+            </div>
+          );
+        })()}
       </div>
 
       {/* MODAL ADAUGARE / EDITARE UTILIZATOR & POZITIE IERARHICA */}

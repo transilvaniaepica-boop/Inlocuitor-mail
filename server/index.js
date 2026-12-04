@@ -162,6 +162,8 @@ app.post('/api/auth/login', async (req, res) => {
         displayName: user.display_name,
         email: user.email,
         role: user.role,
+        jobTitle: user.job_title,
+        hierarchyId: user.hierarchy_id,
         twoFactorEnabled: Boolean(user.two_factor_enabled)
       }
     });
@@ -211,6 +213,8 @@ app.post('/api/auth/verify-2fa', async (req, res) => {
         displayName: user.display_name,
         email: user.email,
         role: user.role,
+        jobTitle: user.job_title,
+        hierarchyId: user.hierarchy_id,
         twoFactorEnabled: true
       }
     });
@@ -404,11 +408,21 @@ app.post('/api/admin/change-password', requireAdmin, async (req, res) => {
   }
 });
 
-// GET / PUT Semnătură E-mail Globală (Admin)
+// GET / PUT Semnătură E-mail Globală & per Nivel Ierarhic (Admin)
 app.get('/api/admin/signature', async (req, res) => {
   try {
     const row = await dbAsync.get('SELECT default_signature FROM admin_settings WHERE id = 1');
-    res.json({ signature: (row && row.default_signature) || '' });
+    const nodes = await dbAsync.all('SELECT id, signature FROM hierarchy_nodes');
+    const hierarchySignatures = {};
+    for (const n of nodes) {
+      if (n.signature) {
+        hierarchySignatures[n.id] = n.signature;
+      }
+    }
+    res.json({
+      signature: (row && row.default_signature) || '',
+      hierarchySignatures
+    });
   } catch (err) {
     res.status(500).json({ error: err.message });
   }
@@ -416,9 +430,33 @@ app.get('/api/admin/signature', async (req, res) => {
 
 app.put('/api/admin/signature', requireAdmin, async (req, res) => {
   try {
-    const { signature } = req.body;
-    await dbAsync.run('UPDATE admin_settings SET default_signature = ? WHERE id = 1', [signature || '']);
-    res.json({ success: true, message: 'Semnătura globală a fost salvată!' });
+    const { signature, hierarchyId, hierarchySignatures } = req.body;
+
+    // Actualizare pentru un singur nivel ierarhic
+    if (hierarchyId !== undefined && hierarchyId !== null && hierarchyId !== '') {
+      await dbAsync.run(
+        'UPDATE hierarchy_nodes SET signature = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?',
+        [signature || '', parseInt(hierarchyId)]
+      );
+      return res.json({ success: true, message: 'Semnătura nivelului ierarhic a fost salvată!' });
+    }
+
+    // Actualizare globală (implicită)
+    if (signature !== undefined) {
+      await dbAsync.run('UPDATE admin_settings SET default_signature = ? WHERE id = 1', [signature || '']);
+    }
+
+    // Actualizare în lot pentru mai multe nivele ierarhice
+    if (hierarchySignatures && typeof hierarchySignatures === 'object') {
+      for (const [nodeId, sigText] of Object.entries(hierarchySignatures)) {
+        await dbAsync.run(
+          'UPDATE hierarchy_nodes SET signature = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?',
+          [sigText || '', parseInt(nodeId)]
+        );
+      }
+    }
+
+    res.json({ success: true, message: 'Semnăturile au fost salvate cu succes!' });
   } catch (err) {
     res.status(500).json({ error: err.message });
   }
