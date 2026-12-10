@@ -19,6 +19,11 @@ const { testImapConnection, syncImap } = require('./imap');
 const crypto = require("crypto");
 const multer = require("multer");
 const { testSmtpConnection, sendEmailWithLinks } = require("./smtp");
+const {
+  extractAddressesFromInput,
+  harvestContactsToAddressBook,
+  applyFolderRulesToExistingEmails
+} = require('./mailHelpers');
 
 const app = express();
 const PORT = process.env.PORT || 3005;
@@ -46,7 +51,7 @@ const storage = multer.diskStorage({
     cb(null, uniqueName);
   }
 });
-const upload = multer({ 
+const upload = multer({
   storage: storage,
   limits: { fileSize: 50 * 1024 * 1024 } // pana la 50MB per fisier
 });
@@ -102,8 +107,8 @@ app.post('/api/auth/login', async (req, res) => {
       const now = Date.now();
       if (lockTime > now) {
         const remainingMinutes = Math.ceil((lockTime - now) / (60 * 1000));
-        return res.status(429).json({ 
-          error: `Contul este temporar blocat din motive de securitate (prea multe încercări eșuate). Vă rugăm să reîncercați peste ${remainingMinutes} minut(e).` 
+        return res.status(429).json({
+          error: `Contul este temporar blocat din motive de securitate (prea multe încercări eșuate). Vă rugăm să reîncercați peste ${remainingMinutes} minut(e).`
         });
       }
     }
@@ -128,13 +133,13 @@ app.post('/api/auth/login', async (req, res) => {
       await dbAsync.run(lockQuery, lockParams);
 
       if (attempts >= 5) {
-        return res.status(429).json({ 
-          error: 'Contul dvs. a fost blocat pentru 15 minute ca măsură de protecție împotriva atacurilor.' 
+        return res.status(429).json({
+          error: 'Contul dvs. a fost blocat pentru 15 minute ca măsură de protecție împotriva atacurilor.'
         });
       }
 
-      return res.status(401).json({ 
-        error: `Credențiale incorecte. Mai aveți ${5 - attempts} încercări înainte de blocarea temporară.` 
+      return res.status(401).json({
+        error: `Credențiale incorecte. Mai aveți ${5 - attempts} încercări înainte de blocarea temporară.`
       });
     }
 
@@ -160,6 +165,10 @@ app.post('/api/auth/login', async (req, res) => {
         id: user.id,
         username: user.username,
         displayName: user.display_name,
+        firstName: user.first_name || '',
+        lastName: user.last_name || '',
+        phone: user.phone || '',
+        signatureEmail: user.signature_email || '',
         email: user.email,
         role: user.role,
         jobTitle: user.job_title,
@@ -211,6 +220,10 @@ app.post('/api/auth/verify-2fa', async (req, res) => {
         id: user.id,
         username: user.username,
         displayName: user.display_name,
+        firstName: user.first_name || '',
+        lastName: user.last_name || '',
+        phone: user.phone || '',
+        signatureEmail: user.signature_email || '',
         email: user.email,
         role: user.role,
         jobTitle: user.job_title,
@@ -286,7 +299,7 @@ app.get('/api/auth/me', async (req, res) => {
       return res.json({ user: null });
     }
     const user = await dbAsync.get(`
-      SELECT u.id, u.username, u.display_name, u.email, u.role, u.job_title, u.hierarchy_id, u.imap_host, u.imap_port, u.imap_tls, u.imap_user, (CASE WHEN u.imap_pass IS NOT NULL AND u.imap_pass != '' THEN 1 ELSE 0 END) as has_imap_pass, u.smtp_host, u.smtp_port, u.smtp_secure, u.smtp_user, (CASE WHEN u.smtp_pass IS NOT NULL AND u.smtp_pass != '' THEN 1 ELSE 0 END) as has_smtp_pass, u.two_factor_enabled,
+      SELECT u.id, u.username, u.display_name, u.first_name, u.last_name, u.phone, u.signature_email, u.email, u.role, u.job_title, u.hierarchy_id, u.imap_host, u.imap_port, u.imap_tls, u.imap_user, (CASE WHEN u.imap_pass IS NOT NULL AND u.imap_pass != '' THEN 1 ELSE 0 END) as has_imap_pass, u.smtp_host, u.smtp_port, u.smtp_secure, u.smtp_user, (CASE WHEN u.smtp_pass IS NOT NULL AND u.smtp_pass != '' THEN 1 ELSE 0 END) as has_smtp_pass, u.two_factor_enabled,
              h.name as hierarchy_name, h.color as hierarchy_color, h.level_depth
       FROM users u
       LEFT JOIN hierarchy_nodes h ON u.hierarchy_id = h.id
@@ -301,6 +314,10 @@ app.get('/api/auth/me', async (req, res) => {
         id: user.id,
         username: user.username,
         displayName: user.display_name,
+        firstName: user.first_name || '',
+        lastName: user.last_name || '',
+        phone: user.phone || '',
+        signatureEmail: user.signature_email || '',
         email: user.email,
         role: user.role,
         jobTitle: user.job_title,
@@ -481,7 +498,7 @@ function buildHierarchyTree(nodes, parentId = null) {
 app.get('/api/hierarchy', async (req, res) => {
   try {
     const allUsers = await dbAsync.all(`
-      SELECT id, username, display_name, job_title, role, hierarchy_id 
+      SELECT id, username, display_name, first_name, last_name, phone, signature_email, email, job_title, role, hierarchy_id 
       FROM users WHERE hierarchy_id IS NOT NULL
     `);
 
@@ -603,7 +620,7 @@ app.put('/api/hierarchy/:id', requireAdmin, async (req, res) => {
 app.delete('/api/hierarchy/:id', requireAdmin, async (req, res) => {
   try {
     const { id } = req.params;
-    
+
     // Functie recursiva de colectare a ID-urilor descendente
     const allNodes = await dbAsync.all('SELECT id, parent_id FROM hierarchy_nodes');
     const idsToDelete = [parseInt(id)];
@@ -618,10 +635,10 @@ app.delete('/api/hierarchy/:id', requireAdmin, async (req, res) => {
     collectDescendants(parseInt(id));
 
     const placeholders = idsToDelete.map(() => '?').join(',');
-    
+
     // Deasociem email-urile de aceste nivele
     await dbAsync.run(`UPDATE emails SET hierarchy_id = NULL WHERE hierarchy_id IN (${placeholders})`, idsToDelete);
-    
+
     // Stergem nodurile
     await dbAsync.run(`DELETE FROM hierarchy_nodes WHERE id IN (${placeholders})`, idsToDelete);
 
@@ -645,7 +662,7 @@ app.delete('/api/hierarchy/:id', requireAdmin, async (req, res) => {
 app.get('/api/admin/users', requireAdmin, async (req, res) => {
   try {
     const users = await dbAsync.all(`
-      SELECT u.id, u.username, u.display_name, u.email, u.role, u.job_title, u.hierarchy_id,
+      SELECT u.id, u.username, u.display_name, u.first_name, u.last_name, u.phone, u.signature_email, u.email, u.role, u.job_title, u.hierarchy_id,
              u.imap_host, u.imap_port, u.imap_tls, u.imap_user, 
              (CASE WHEN u.imap_pass IS NOT NULL AND u.imap_pass != '' THEN 1 ELSE 0 END) as has_imap_pass,
              u.smtp_host, u.smtp_port, u.smtp_secure, u.smtp_user,
@@ -665,8 +682,9 @@ app.get('/api/admin/users', requireAdmin, async (req, res) => {
 // Adaugare utilizator cu pozitie ierarhica si functie
 app.post('/api/admin/users', requireAdmin, async (req, res) => {
   try {
-    const { username, display_name, password, email, role, job_title, hierarchy_id, imap_host, imap_port, imap_tls, imap_user, imap_pass, smtp_host, smtp_port, smtp_secure, smtp_user, smtp_pass } = req.body;
-    if (!username || !password || !display_name) {
+    const { username, display_name, first_name, last_name, phone, signature_email, password, email, role, job_title, hierarchy_id, imap_host, imap_port, imap_tls, imap_user, imap_pass, smtp_host, smtp_port, smtp_secure, smtp_user, smtp_pass } = req.body;
+    const computedDisplayName = (display_name && display_name.trim()) || [last_name, first_name].filter(Boolean).join(' ').trim();
+    if (!username || !password || !computedDisplayName) {
       return res.status(400).json({ error: 'Numele de utilizator, numele afișat și parola sunt obligatorii.' });
     }
 
@@ -678,31 +696,35 @@ app.post('/api/admin/users', requireAdmin, async (req, res) => {
     const hId = (hierarchy_id === '' || hierarchy_id === null || hierarchy_id === undefined) ? null : parseInt(hierarchy_id);
     const passHash = bcrypt.hashSync(password, 10);
     const result = await dbAsync.run(`
-      INSERT INTO users (username, display_name, password_hash, email, role, job_title, hierarchy_id, imap_host, imap_port, imap_tls, imap_user, imap_pass, smtp_host, smtp_port, smtp_secure, smtp_user, smtp_pass, two_factor_enabled)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)
+      INSERT INTO users (username, display_name, first_name, last_name, phone, signature_email, password_hash, email, role, job_title, hierarchy_id, imap_host, imap_port, imap_tls, imap_user, imap_pass, smtp_host, smtp_port, smtp_secure, smtp_user, smtp_pass, two_factor_enabled)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)
     `, [
-      username.trim(), 
-      display_name.trim(), 
-      passHash, 
-      email ? email.trim() : null, 
-      role || 'user', 
-      job_title ? job_title.trim() : null, 
-      hId, 
-      imap_host ? imap_host.trim() : null, 
-      imap_port ? parseInt(imap_port) : 993, 
-      imap_tls !== undefined ? (imap_tls ? 1 : 0) : 1, 
-      imap_user ? imap_user.trim() : null, 
-      imap_pass ? imap_pass.trim() : null, 
-      smtp_host ? smtp_host.trim() : null, 
-      smtp_port ? parseInt(smtp_port) : 465, 
-      smtp_secure !== undefined ? (smtp_secure ? 1 : 0) : 1, 
-      smtp_user ? smtp_user.trim() : null, 
+      username.trim(),
+      computedDisplayName,
+      first_name ? first_name.trim() : '',
+      last_name ? last_name.trim() : '',
+      phone ? phone.trim() : '',
+      signature_email ? signature_email.trim() : (email ? email.trim() : ''),
+      passHash,
+      email ? email.trim() : null,
+      role || 'user',
+      job_title ? job_title.trim() : null,
+      hId,
+      imap_host ? imap_host.trim() : null,
+      imap_port ? parseInt(imap_port) : 993,
+      imap_tls !== undefined ? (imap_tls ? 1 : 0) : 1,
+      imap_user ? imap_user.trim() : null,
+      imap_pass ? imap_pass.trim() : null,
+      smtp_host ? smtp_host.trim() : null,
+      smtp_port ? parseInt(smtp_port) : 465,
+      smtp_secure !== undefined ? (smtp_secure ? 1 : 0) : 1,
+      smtp_user ? smtp_user.trim() : null,
       smtp_pass ? smtp_pass.trim() : null
     ]);
 
     await dbAsync.run('INSERT INTO system_logs (level, message, source) VALUES (?, ?, ?)', [
       'INFO',
-      `Utilizator nou creat: ${username.trim()} (${display_name.trim()})`,
+      `Utilizator nou creat: ${username.trim()} (${computedDisplayName})`,
       'USER_MANAGEMENT'
     ]);
 
@@ -712,16 +734,20 @@ app.post('/api/admin/users', requireAdmin, async (req, res) => {
   }
 });
 
-// Editare utilizator (inclusiv pozitie ierarhica si functie)
+// Editare utilizator (inclusiv pozitie ierarhica, functie si date semnatura)
 app.put('/api/admin/users/:id', requireAdmin, async (req, res) => {
   try {
     const { id } = req.params;
-    const { display_name, email, role, job_title, hierarchy_id, password, imap_host, imap_port, imap_tls, imap_user, imap_pass, smtp_host, smtp_port, smtp_secure, smtp_user, smtp_pass } = req.body;
+    const { display_name, first_name, last_name, phone, signature_email, email, role, job_title, hierarchy_id, password, imap_host, imap_port, imap_tls, imap_user, imap_pass, smtp_host, smtp_port, smtp_secure, smtp_user, smtp_pass } = req.body;
 
     const hId = (hierarchy_id === '' || hierarchy_id === null || hierarchy_id === undefined) ? null : parseInt(hierarchy_id);
 
     let query = `UPDATE users SET 
       display_name = ?, 
+      first_name = ?,
+      last_name = ?,
+      phone = ?,
+      signature_email = ?,
       email = ?, 
       role = ?, 
       job_title = ?, 
@@ -735,23 +761,27 @@ app.put('/api/admin/users/:id', requireAdmin, async (req, res) => {
       smtp_secure = ?, 
       smtp_user = ?`;
     let params = [
-      display_name ? display_name.trim() : '', 
-      email ? email.trim() : null, 
-      role || 'user', 
-      job_title ? job_title.trim() : null, 
-      hId, 
-      imap_host ? imap_host.trim() : null, 
-      imap_port ? parseInt(imap_port) : 993, 
-      imap_tls !== undefined ? (imap_tls ? 1 : 0) : 1, 
-      imap_user ? imap_user.trim() : null, 
-      smtp_host ? smtp_host.trim() : null, 
-      smtp_port ? parseInt(smtp_port) : 465, 
-      smtp_secure !== undefined ? (smtp_secure ? 1 : 0) : 1, 
+      display_name ? display_name.trim() : '',
+      first_name !== undefined ? first_name.trim() : '',
+      last_name !== undefined ? last_name.trim() : '',
+      phone !== undefined ? phone.trim() : '',
+      signature_email !== undefined ? signature_email.trim() : '',
+      email ? email.trim() : null,
+      role || 'user',
+      job_title ? job_title.trim() : null,
+      hId,
+      imap_host ? imap_host.trim() : null,
+      imap_port ? parseInt(imap_port) : 993,
+      imap_tls !== undefined ? (imap_tls ? 1 : 0) : 1,
+      imap_user ? imap_user.trim() : null,
+      smtp_host ? smtp_host.trim() : null,
+      smtp_port ? parseInt(smtp_port) : 465,
+      smtp_secure !== undefined ? (smtp_secure ? 1 : 0) : 1,
       smtp_user !== undefined ? (smtp_user ? smtp_user.trim() : null) : null
     ];
-    if (smtp_pass !== undefined && smtp_pass !== '') { 
-      query += ', smtp_pass = ?'; 
-      params.push(smtp_pass.trim()); 
+    if (smtp_pass !== undefined && smtp_pass !== '') {
+      query += ', smtp_pass = ?';
+      params.push(smtp_pass.trim());
     }
     if (imap_pass !== undefined && imap_pass !== '') {
       query += ', imap_pass = ?';
@@ -775,6 +805,27 @@ app.put('/api/admin/users/:id', requireAdmin, async (req, res) => {
     ]);
 
     res.json({ success: true });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// Editare date semnatura utilizator (Nume, Prenume, Mail, Telefon) direct din nivelele ierarhice - EXCLUSIV ADMIN
+app.put('/api/admin/users/:id/signature-profile', requireAdmin, async (req, res) => {
+  try {
+    const { id } = req.params;
+    const { first_name, last_name, signature_email, phone } = req.body;
+    await dbAsync.run(
+      `UPDATE users SET first_name = ?, last_name = ?, signature_email = ?, phone = ? WHERE id = ?`,
+      [
+        first_name ? first_name.trim() : '',
+        last_name ? last_name.trim() : '',
+        signature_email ? signature_email.trim() : '',
+        phone ? phone.trim() : '',
+        id
+      ]
+    );
+    res.json({ success: true, message: 'Datele de semnătură ale utilizatorului au fost actualizate.' });
   } catch (err) {
     res.status(500).json({ error: err.message });
   }
@@ -953,11 +1004,11 @@ app.post('/api/user/imap/test', async (req, res) => {
     if (!req.session.userId) return res.status(401).json({ error: 'Neautentificat' });
 
     // Acceptam ambele conventii: {host,port,tls,username,password} sau {imap_host,imap_port,...}
-    const host     = req.body.host     || req.body.imap_host;
-    const port     = req.body.port     || req.body.imap_port;
-    const tls      = req.body.tls      !== undefined ? req.body.tls      : req.body.imap_tls;
+    const host = req.body.host || req.body.imap_host;
+    const port = req.body.port || req.body.imap_port;
+    const tls = req.body.tls !== undefined ? req.body.tls : req.body.imap_tls;
     const username = req.body.username || req.body.imap_user;
-    const passRaw  = req.body.password || req.body.imap_pass;
+    const passRaw = req.body.password || req.body.imap_pass;
 
     // Daca parola lipseste din formular, o luam din baza de date
     let password = passRaw;
@@ -1065,8 +1116,8 @@ app.post('/api/imap/sync', async (req, res) => {
     };
 
     if (!userSettings.username || !userSettings.password) {
-      return res.status(400).json({ 
-        error: 'Căsuța dvs. IMAP nu are configurat utilizatorul sau parola. Apăsați pe butonul "Căsuța Mea" pentru a introduce datele contului dvs.' 
+      return res.status(400).json({
+        error: 'Căsuța dvs. IMAP nu are configurat utilizatorul sau parola. Apăsați pe butonul "Căsuța Mea" pentru a introduce datele contului dvs.'
       });
     }
 
@@ -1101,26 +1152,26 @@ app.get("/api/settings/mail", requireAdmin, async (req, res) => {
 
 app.post("/api/settings/mail", requireAdmin, async (req, res) => {
   try {
-    const { 
-      host, port, tls, username, password, 
-      smtp_host, smtp_port, smtp_secure, smtp_user, smtp_pass, 
+    const {
+      host, port, tls, username, password,
+      smtp_host, smtp_port, smtp_secure, smtp_user, smtp_pass,
       mail_service_type, resend_api_key, brevo_api_key, api_sender_email,
-      auto_sync, sync_interval 
+      auto_sync, sync_interval
     } = req.body;
 
     let query = "UPDATE imap_settings SET host = ?, port = ?, tls = ?, username = ?, smtp_host = ?, smtp_port = ?, smtp_secure = ?, smtp_user = ?, mail_service_type = ?, api_sender_email = ?, auto_sync = ?, sync_interval = ?";
     let params = [
-      host, 
-      parseInt(port) || 993, 
-      tls ? 1 : 0, 
-      username || "", 
-      smtp_host || "", 
-      parseInt(smtp_port) || 465, 
-      smtp_secure ? 1 : 0, 
-      smtp_user || "", 
+      host,
+      parseInt(port) || 993,
+      tls ? 1 : 0,
+      username || "",
+      smtp_host || "",
+      parseInt(smtp_port) || 465,
+      smtp_secure ? 1 : 0,
+      smtp_user || "",
       mail_service_type || "smtp",
       api_sender_email || "",
-      auto_sync ? 1 : 0, 
+      auto_sync ? 1 : 0,
       parseInt(sync_interval) || 5
     ];
 
@@ -1253,7 +1304,7 @@ app.get("/api/documents/download/:token", async (req, res) => {
 
 app.post("/api/mail/send", async (req, res) => {
   try {
-    const { to, subject, bodyHtml, bodyText, documentIds, hierarchyId } = req.body;
+    const { to, cc, subject, bodyHtml, bodyText, documentIds, hierarchyId, draftId } = req.body;
     if (!to) {
       return res.status(400).json({ error: "Destinatarul (To) este obligatoriu." });
     }
@@ -1277,14 +1328,15 @@ app.post("/api/mail/send", async (req, res) => {
     // Construim URL-ul de bază al serverului
     const protocol = req.headers["x-forwarded-proto"] || req.protocol || "http";
     const hostHeader = req.headers["x-forwarded-host"] || req.headers.host;
-    const reqBaseUrl = process.env.APP_URL 
-      || process.env.RENDER_EXTERNAL_URL 
+    const reqBaseUrl = process.env.APP_URL
+      || process.env.RENDER_EXTERNAL_URL
       || `${protocol}://${hostHeader}`;
 
     const sendResult = await sendEmailWithLinks({
       settings,
       user,
       to,
+      cc,
       subject,
       bodyHtml,
       bodyText,
@@ -1306,13 +1358,14 @@ app.post("/api/mail/send", async (req, res) => {
 
     const insEmail = await dbAsync.run(`
       INSERT INTO emails 
-        (message_id, folder, sender_name, sender_email, recipient, subject, body_text, body_html, hierarchy_id, is_read, attachments_json, user_id)
-      VALUES (?, 'SENT', ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)
+        (message_id, folder, sender_name, sender_email, recipient, cc, subject, body_text, body_html, hierarchy_id, is_read, attachments_json, user_id)
+      VALUES (?, 'SENT', ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)
     `, [
       messageId,
       senderName,
       senderEmail,
       to,
+      cc || "",
       subject,
       bodyText || "",
       bodyHtml || "",
@@ -1320,6 +1373,20 @@ app.post("/api/mail/send", async (req, res) => {
       JSON.stringify(attachmentsMeta),
       user ? user.id : null
     ]);
+
+    // Daca s-a trimis dintr-o ciorna, stergem ciorna
+    if (draftId && user) {
+      await dbAsync.run("DELETE FROM emails WHERE id = ? AND folder = 'DRAFTS' AND user_id = ?", [draftId, user.id]);
+    }
+
+    // Adaugam automat destinatarii (To si CC) in Address Book
+    if (user) {
+      const sentContacts = [
+        ...extractAddressesFromInput(to),
+        ...extractAddressesFromInput(cc)
+      ];
+      await harvestContactsToAddressBook(sentContacts, user.id);
+    }
 
     // Asociem email_id cu documentele încărcate
     if (documents.length > 0) {
@@ -1344,6 +1411,72 @@ app.post("/api/mail/send", async (req, res) => {
   }
 });
 
+// Salvare / Actualizare Ciorna (Draft)
+app.post("/api/drafts", async (req, res) => {
+  try {
+    if (!req.session.userId) return res.status(401).json({ error: "Neautentificat" });
+    const { draftId, to, cc, subject, bodyText, bodyHtml, hierarchyId, documentIds } = req.body;
+    const user = await dbAsync.get("SELECT * FROM users WHERE id = ?", [req.session.userId]);
+    if (!user) return res.status(401).json({ error: "Utilizator negăsit." });
+
+    let attachmentsMeta = [];
+    if (documentIds && Array.isArray(documentIds) && documentIds.length > 0) {
+      const placeholders = documentIds.map(() => "?").join(",");
+      const docs = await dbAsync.all(`SELECT * FROM uploaded_documents WHERE id IN (${placeholders})`, documentIds);
+      attachmentsMeta = docs.map(d => ({
+        id: d.id,
+        filename: d.original_filename,
+        size: d.file_size,
+        download_token: d.download_token
+      }));
+    }
+
+    const senderEmail = user.signature_email || user.email || user.imap_user || user.username;
+    const targetHId = hierarchyId || null;
+
+    if (draftId) {
+      await dbAsync.run(`
+        UPDATE emails SET
+          recipient = ?, cc = ?, subject = ?, body_text = ?, body_html = ?, hierarchy_id = ?, attachments_json = ?, date_received = CURRENT_TIMESTAMP
+        WHERE id = ? AND folder = 'DRAFTS' AND user_id = ?
+      `, [
+        to || "",
+        cc || "",
+        subject || "(Ciornă fără subiect)",
+        bodyText || "",
+        bodyHtml || "",
+        targetHId,
+        JSON.stringify(attachmentsMeta),
+        draftId,
+        user.id
+      ]);
+      return res.json({ success: true, draftId: parseInt(draftId) });
+    }
+
+    const ins = await dbAsync.run(`
+      INSERT INTO emails
+        (message_id, folder, sender_name, sender_email, recipient, cc, subject, body_text, body_html, hierarchy_id, is_read, attachments_json, user_id)
+      VALUES (?, 'DRAFTS', ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)
+    `, [
+      `draft-${Date.now()}-${Math.random().toString(36).slice(2, 8)}@local`,
+      user.display_name,
+      senderEmail,
+      to || "",
+      cc || "",
+      subject || "(Ciornă fără subiect)",
+      bodyText || "",
+      bodyHtml || "",
+      targetHId,
+      JSON.stringify(attachmentsMeta),
+      user.id
+    ]);
+
+    res.json({ success: true, draftId: ins.id });
+  } catch (err) {
+    res.status(500).json({ error: "Eroare la salvarea ciornei: " + err.message });
+  }
+});
+
 // ========================================================
 // 6. GESTIUNE EMAIL-URI & ASOCIERE IERARHICĂ
 // ========================================================
@@ -1359,7 +1492,7 @@ app.get('/api/emails', async (req, res) => {
     const { hierarchy_id, folder, search, unread, flagged } = req.query;
 
     let query = `
-      SELECT e.id, e.message_id, e.folder, e.sender_name, e.sender_email, e.recipient, e.subject, 
+      SELECT e.id, e.message_id, e.folder, e.sender_name, e.sender_email, e.recipient, e.cc, e.subject, 
              SUBSTR(e.body_text, 1, 150) as body_snippet,
              e.date_received, e.hierarchy_id, e.is_read, e.is_flagged, e.attachments_json,
              e.claimed_by_user_id, u_claim.display_name as claimed_by_name,
@@ -1374,6 +1507,9 @@ app.get('/api/emails', async (req, res) => {
     if (folder && folder.trim() !== '') {
       query += ' AND e.folder = ?';
       params.push(folder.trim());
+    } else {
+      // Cand nu suntem explicit in TRASH sau DRAFTS, le excludem din vizualizarile principale
+      query += " AND (e.folder IS NULL OR e.folder NOT IN ('TRASH', 'DRAFTS'))";
     }
 
     if (hierarchy_id !== undefined && hierarchy_id !== '') {
@@ -1383,7 +1519,7 @@ app.get('/api/emails', async (req, res) => {
         // Includem si toate subnivelele nodului selectat
         const allNodes = await dbAsync.all('SELECT id, parent_id FROM hierarchy_nodes');
         const targetIds = [parseInt(hierarchy_id)];
-        
+
         function addChildren(pid) {
           const ch = allNodes.filter(n => n.parent_id === pid);
           for (const item of ch) {
@@ -1509,90 +1645,137 @@ app.put('/api/emails/:id/status', async (req, res) => {
   }
 });
 
-// Stergere email (cu stergere din IMAP si exceptii domenii)
+// Functie helper pentru stergere definitiva (inclusiv IMAP cu exceptii)
+async function permanentlyDeleteEmail(email, userId) {
+  const senderDomain = email.sender_email ? email.sender_email.split('@').pop().toLowerCase() : '';
+  await dbAsync.run(
+    'INSERT OR IGNORE INTO deleted_emails (message_id, uid, user_id, sender_email) VALUES (?, ?, ?, ?)',
+    [email.message_id, email.uid, userId, email.sender_email]
+  );
+
+  let deletedFromImap = false;
+  let isException = false;
+  if (senderDomain) {
+    const exception = await dbAsync.get(
+      'SELECT id FROM delete_exceptions WHERE LOWER(domain) = ?',
+      [senderDomain]
+    );
+    isException = Boolean(exception);
+  }
+
+  if (!isException && email.uid) {
+    try {
+      const targetUser = await dbAsync.get('SELECT * FROM users WHERE id = ?', [userId]);
+      const globalSettings = await dbAsync.get('SELECT * FROM imap_settings WHERE id = 1') || {};
+
+      const userImapSettings = {
+        host: targetUser.imap_host || globalSettings.host,
+        port: targetUser.imap_port || globalSettings.port || 993,
+        tls: targetUser.imap_tls !== undefined ? (targetUser.imap_tls !== 0) : (globalSettings.tls !== 0),
+        username: targetUser.imap_user || targetUser.email,
+        password: targetUser.imap_pass
+      };
+
+      if (userImapSettings.username && userImapSettings.password) {
+        const { deleteFromImap } = require('./imap');
+        const imapResult = await deleteFromImap(userImapSettings, email.uid);
+        deletedFromImap = imapResult.success;
+      }
+    } catch (imapErr) {
+      console.error('[DELETE] Eroare la stergerea din IMAP:', imapErr.message);
+    }
+  }
+
+  if (deletedFromImap) {
+    await dbAsync.run(
+      'UPDATE deleted_emails SET deleted_from_imap = 1 WHERE message_id = ? AND user_id = ?',
+      [email.message_id, userId]
+    );
+  }
+
+  await dbAsync.run('DELETE FROM emails WHERE id = ? AND (user_id = ? OR user_id IS NULL)', [email.id, userId]);
+
+  await dbAsync.run('INSERT INTO system_logs (level, message, source) VALUES (?, ?, ?)', [
+    'INFO',
+    `E-mail șters definitiv: "${email.message_id}" de la ${email.sender_email || 'necunoscut'}${isException ? ' (domeniu protejat - neșters din IMAP)' : deletedFromImap ? ' (șters și din IMAP)' : ' (doar local)'}`,
+    'EMAIL_DELETE'
+  ]);
+
+  return { deletedFromImap, isException };
+}
+
+// Stergere email (mutare in Mesaje Sterse / TRASH, iar din TRASH stergere definitiva)
 app.delete('/api/emails/:id', async (req, res) => {
   try {
     if (!req.session.userId) {
       return res.status(401).json({ error: "Trebuie să fiți autentificat." });
     }
 
-    // 1. Preluam emailul inainte de stergere
     const email = await dbAsync.get(
-      'SELECT id, message_id, uid, sender_email, user_id FROM emails WHERE id = ? AND user_id = ?',
+      'SELECT id, message_id, uid, folder, sender_email, user_id FROM emails WHERE id = ? AND (user_id = ? OR user_id IS NULL)',
       [req.params.id, req.session.userId]
     );
     if (!email) {
       return res.status(404).json({ error: "E-mailul nu a fost găsit." });
     }
 
-    // 2. Salvam in deleted_emails (sa nu reapara la sincronizare)
-    const senderDomain = email.sender_email ? email.sender_email.split('@').pop().toLowerCase() : '';
-    await dbAsync.run(
-      'INSERT OR IGNORE INTO deleted_emails (message_id, uid, user_id, sender_email) VALUES (?, ?, ?, ?)',
-      [email.message_id, email.uid, req.session.userId, email.sender_email]
-    );
-
-    // 3. Verificam daca domeniul expeditorului este in exceptii
-    let deletedFromImap = false;
-    let isException = false;
-    if (senderDomain) {
-      const exception = await dbAsync.get(
-        'SELECT id FROM delete_exceptions WHERE LOWER(domain) = ?',
-        [senderDomain]
-      );
-      isException = Boolean(exception);
-    }
-
-    // 4. Daca NU este in exceptii si avem UID, stergem si din IMAP
-    if (!isException && email.uid) {
-      try {
-        const targetUser = await dbAsync.get('SELECT * FROM users WHERE id = ?', [req.session.userId]);
-        const globalSettings = await dbAsync.get('SELECT * FROM imap_settings WHERE id = 1') || {};
-
-        const userImapSettings = {
-          host: targetUser.imap_host || globalSettings.host,
-          port: targetUser.imap_port || globalSettings.port || 993,
-          tls: targetUser.imap_tls !== undefined ? (targetUser.imap_tls !== 0) : (globalSettings.tls !== 0),
-          username: targetUser.imap_user || targetUser.email,
-          password: targetUser.imap_pass
-        };
-
-        if (userImapSettings.username && userImapSettings.password) {
-          const { deleteFromImap } = require('./imap');
-          const imapResult = await deleteFromImap(userImapSettings, email.uid);
-          deletedFromImap = imapResult.success;
-        }
-      } catch (imapErr) {
-        console.error('[DELETE] Eroare la stergerea din IMAP:', imapErr.message);
-        // Continuam cu stergerea locala chiar daca IMAP a esuat
-      }
-    }
-
-    // 5. Actualizam flag-ul deleted_from_imap
-    if (deletedFromImap) {
+    // Daca nu este inca in TRASH si nu s-a cerut explicit stergerea definitiva, il mutam in Mesaje Sterse (TRASH)
+    if (email.folder !== 'TRASH' && req.query.permanent !== '1') {
       await dbAsync.run(
-        'UPDATE deleted_emails SET deleted_from_imap = 1 WHERE message_id = ? AND user_id = ?',
-        [email.message_id, req.session.userId]
+        "UPDATE emails SET previous_folder = ?, folder = 'TRASH' WHERE id = ?",
+        [email.folder || 'INBOX', email.id]
       );
+      return res.json({
+        success: true,
+        moved_to_trash: true
+      });
     }
 
-    // 6. Stergem din baza de date locala
-    await dbAsync.run('DELETE FROM emails WHERE id = ? AND user_id = ?', [req.params.id, req.session.userId]);
-
-    // Log
-    await dbAsync.run('INSERT INTO system_logs (level, message, source) VALUES (?, ?, ?)', [
-      'INFO',
-      `E-mail șters: "${email.message_id}" de la ${email.sender_email || 'necunoscut'}${isException ? ' (domeniu protejat - neșters din IMAP)' : deletedFromImap ? ' (șters și din IMAP)' : ' (doar local)'}`,
-      'EMAIL_DELETE'
-    ]);
+    const { deletedFromImap, isException } = await permanentlyDeleteEmail(email, req.session.userId);
 
     res.json({
       success: true,
       deleted_from_imap: deletedFromImap,
-      is_protected_domain: isException
+      is_protected_domain: isException,
+      moved_to_trash: false
     });
   } catch (err) {
     console.error('[DELETE] Eroare:', err);
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// Restaurare email din Mesaje Sterse (TRASH)
+app.put('/api/emails/:id/restore', async (req, res) => {
+  try {
+    if (!req.session.userId) return res.status(401).json({ error: "Trebuie să fiți autentificat." });
+    const email = await dbAsync.get(
+      'SELECT id, previous_folder FROM emails WHERE id = ? AND (user_id = ? OR user_id IS NULL)',
+      [req.params.id, req.session.userId]
+    );
+    if (!email) return res.status(404).json({ error: "E-mailul nu a fost găsit." });
+
+    const target = (email.previous_folder && email.previous_folder !== 'TRASH') ? email.previous_folder : 'INBOX';
+    await dbAsync.run('UPDATE emails SET folder = ? WHERE id = ?', [target, email.id]);
+    res.json({ success: true, restored_folder: target });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// Golire completa Mesaje Sterse (TRASH)
+app.post('/api/emails/empty-trash', async (req, res) => {
+  try {
+    if (!req.session.userId) return res.status(401).json({ error: "Trebuie să fiți autentificat." });
+    const trashEmails = await dbAsync.all(
+      "SELECT id, message_id, uid, sender_email, user_id FROM emails WHERE folder = 'TRASH' AND (user_id = ? OR user_id IS NULL)",
+      [req.session.userId]
+    );
+    for (const em of trashEmails) {
+      await permanentlyDeleteEmail(em, req.session.userId);
+    }
+    res.json({ success: true, deletedCount: trashEmails.length });
+  } catch (err) {
     res.status(500).json({ error: err.message });
   }
 });
@@ -1619,7 +1802,7 @@ app.post('/api/admin/delete-exceptions', requireAdmin, async (req, res) => {
       return res.status(400).json({ error: 'Domeniul este obligatoriu.' });
     }
     const cleanDomain = domain.trim().toLowerCase().replace(/^@/, '');
-    
+
     // Verificam daca exista deja
     const existing = await dbAsync.get('SELECT id FROM delete_exceptions WHERE LOWER(domain) = ?', [cleanDomain]);
     if (existing) {
@@ -1861,6 +2044,35 @@ app.post('/api/contacts/import', async (req, res) => {
   }
 });
 
+// Scanare automata a email-urilor existente pentru extragerea tuturor adreselor (From, To, CC) in Address Book
+app.post('/api/contacts/harvest', async (req, res) => {
+  try {
+    if (!req.session.userId) return res.status(401).json({ error: 'Neautentificat' });
+    const rows = await dbAsync.all(
+      'SELECT sender_name, sender_email, recipient, cc FROM emails WHERE (user_id = ? OR user_id IS NULL)',
+      [req.session.userId]
+    );
+
+    const allAddresses = [];
+    for (const r of rows) {
+      if (r.sender_email) {
+        allAddresses.push({ email: r.sender_email, name: r.sender_name || '' });
+      }
+      if (r.recipient) {
+        allAddresses.push(...extractAddressesFromInput(r.recipient));
+      }
+      if (r.cc) {
+        allAddresses.push(...extractAddressesFromInput(r.cc));
+      }
+    }
+
+    const addedCount = await harvestContactsToAddressBook(allAddresses, req.session.userId);
+    res.json({ success: true, addedCount });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
 // ========================================================
 // 6D. PRELUARE E-MAILURI ÎN ECHIPĂ (CLAIM / IN-PROGRESS)
 // ========================================================
@@ -1889,14 +2101,14 @@ app.put('/api/emails/:id/claim', async (req, res) => {
 
     await dbAsync.run('INSERT INTO system_logs (level, message, source) VALUES (?, ?, ?)', [
       'INFO',
-      release 
+      release
         ? `E-mailul "${email.subject}" a fost eliberat din preluare de către ${userName}.`
         : `E-mailul "${email.subject}" a fost preluat spre rezolvare de către ${userName}.`,
       'EMAIL_CLAIM'
     ]);
 
-    res.json({ 
-      success: true, 
+    res.json({
+      success: true,
       claimed_by_user_id: newClaimId,
       claimed_by_name: release ? null : userName
     });
@@ -1942,14 +2154,34 @@ app.get('/api/emails/:id/eml', async (req, res) => {
 });
 
 // ========================================================
-// 6F. GESTIUNE DOSARE PERSONALIZATE UTILIZATOR
+// 6F. GESTIUNE DOSARE PERSONALIZATE & REGULI AUTOMATE
 // ========================================================
 
 app.get('/api/user/folders', async (req, res) => {
   try {
-    if (!req.session.userId) return res.json({ folders: [] });
+    if (!req.session.userId) return res.json({ folders: [], counts: {}, rules: [] });
     const folders = await dbAsync.all('SELECT * FROM user_folders WHERE user_id = ? ORDER BY name ASC', [req.session.userId]);
-    res.json({ folders });
+    const rules = await dbAsync.all('SELECT * FROM folder_rules WHERE user_id = ? ORDER BY id DESC', [req.session.userId]);
+
+    const countRows = await dbAsync.all(
+      `SELECT COALESCE(folder, 'INBOX') as folder_name, COUNT(*) as cnt
+       FROM emails
+       WHERE (user_id = ? OR user_id IS NULL)
+       GROUP BY COALESCE(folder, 'INBOX')`,
+      [req.session.userId]
+    );
+    const counts = { INBOX: 0, SENT: 0, DRAFTS: 0, TRASH: 0, custom: {} };
+    for (const row of countRows) {
+      const fn = row.folder_name || 'INBOX';
+      const cnt = Number(row.cnt) || 0;
+      if (fn === 'INBOX' || fn === 'SENT' || fn === 'DRAFTS' || fn === 'TRASH') {
+        counts[fn] = cnt;
+      } else {
+        counts.custom[fn] = cnt;
+      }
+    }
+
+    res.json({ folders, counts, rules });
   } catch (err) {
     res.status(500).json({ error: err.message });
   }
@@ -1961,11 +2193,25 @@ app.post('/api/user/folders', async (req, res) => {
     const { name, color } = req.body;
     if (!name || !name.trim()) return res.status(400).json({ error: 'Numele dosarului este obligatoriu.' });
 
+    const cleanName = name.trim();
+    const reserved = ['INBOX', 'SENT', 'DRAFTS', 'TRASH'];
+    if (reserved.includes(cleanName.toUpperCase())) {
+      return res.status(400).json({ error: 'Acest nume este rezervat unui dosar de sistem.' });
+    }
+
+    const existing = await dbAsync.get(
+      'SELECT id FROM user_folders WHERE user_id = ? AND LOWER(name) = LOWER(?)',
+      [req.session.userId, cleanName]
+    );
+    if (existing) {
+      return res.status(409).json({ error: `Dosarul "${cleanName}" există deja.` });
+    }
+
     const result = await dbAsync.run(
       'INSERT INTO user_folders (user_id, name, color) VALUES (?, ?, ?)',
-      [req.session.userId, name.trim(), color || '#3b82f6']
+      [req.session.userId, cleanName, color || '#3b82f6']
     );
-    res.json({ success: true, id: result.id, name: name.trim(), color: color || '#3b82f6' });
+    res.json({ success: true, id: result.id, name: cleanName, color: color || '#3b82f6' });
   } catch (err) {
     res.status(500).json({ error: err.message });
   }
@@ -1974,8 +2220,68 @@ app.post('/api/user/folders', async (req, res) => {
 app.delete('/api/user/folders/:id', async (req, res) => {
   try {
     if (!req.session.userId) return res.status(401).json({ error: 'Neautentificat' });
-    await dbAsync.run('DELETE FROM user_folders WHERE id = ? AND user_id = ?', [req.params.id, req.session.userId]);
+    const folder = await dbAsync.get('SELECT * FROM user_folders WHERE id = ? AND user_id = ?', [req.params.id, req.session.userId]);
+    if (folder) {
+      await dbAsync.run("UPDATE emails SET folder = 'INBOX' WHERE folder = ? AND user_id = ?", [folder.name, req.session.userId]);
+      await dbAsync.run('DELETE FROM folder_rules WHERE folder_name = ? AND user_id = ?', [folder.name, req.session.userId]);
+      await dbAsync.run('DELETE FROM user_folders WHERE id = ? AND user_id = ?', [req.params.id, req.session.userId]);
+    }
     res.json({ success: true });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// Reguli automate pentru dosare (adrese / domenii -> dosare)
+app.get('/api/user/folder-rules', async (req, res) => {
+  try {
+    if (!req.session.userId) return res.json({ rules: [] });
+    const rules = await dbAsync.all('SELECT * FROM folder_rules WHERE user_id = ? ORDER BY id DESC', [req.session.userId]);
+    res.json({ rules });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.post('/api/user/folder-rules', async (req, res) => {
+  try {
+    if (!req.session.userId) return res.status(401).json({ error: 'Neautentificat' });
+    const { folder_id, folder_name, match_pattern, match_field, apply_existing } = req.body;
+    if (!folder_name || !match_pattern || !match_pattern.trim()) {
+      return res.status(400).json({ error: 'Dosarul și adresa/domeniul sunt obligatorii.' });
+    }
+
+    const result = await dbAsync.run(
+      'INSERT INTO folder_rules (user_id, folder_id, folder_name, match_pattern, match_field) VALUES (?, ?, ?, ?, ?)',
+      [req.session.userId, folder_id || null, folder_name.trim(), match_pattern.trim().toLowerCase(), match_field || 'any']
+    );
+
+    let movedCount = 0;
+    if (apply_existing) {
+      movedCount = await applyFolderRulesToExistingEmails(req.session.userId);
+    }
+
+    res.json({ success: true, id: result.id, movedCount });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.delete('/api/user/folder-rules/:id', async (req, res) => {
+  try {
+    if (!req.session.userId) return res.status(401).json({ error: 'Neautentificat' });
+    await dbAsync.run('DELETE FROM folder_rules WHERE id = ? AND user_id = ?', [req.params.id, req.session.userId]);
+    res.json({ success: true });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.post('/api/user/folder-rules/apply', async (req, res) => {
+  try {
+    if (!req.session.userId) return res.status(401).json({ error: 'Neautentificat' });
+    const movedCount = await applyFolderRulesToExistingEmails(req.session.userId);
+    res.json({ success: true, movedCount });
   } catch (err) {
     res.status(500).json({ error: err.message });
   }

@@ -1,9 +1,9 @@
 import React, { useState } from 'react';
-import { 
-  Search, Star, Tag, Paperclip, Calendar, User, 
-  Trash2, ChevronLeft, ChevronRight, Reply, Forward, 
+import {
+  Search, Star, Tag, Paperclip, Calendar, User,
+  Trash2, ChevronLeft, ChevronRight, Reply, Forward,
   Download, Mail, CheckCircle2, AlertCircle, PlusCircle, ExternalLink, Link2, Eye, EyeOff,
-  UserCheck, UserX, FileDown, MessageSquare
+  UserCheck, UserX, FileDown, MessageSquare, Folder, RotateCcw, FileEdit
 } from 'lucide-react';
 
 export default function MailView({
@@ -15,7 +15,12 @@ export default function MailView({
   searchTerm,
   setSearchTerm,
   flatHierarchy = [],
+  userFolders = [],
+  selectedFolder = '',
   onAssignHierarchy,
+  onMoveEmailToFolder,
+  onRestoreEmail,
+  onEmptyTrash,
   onToggleStar,
   onDeleteEmail,
   onOpenCompose,
@@ -25,7 +30,7 @@ export default function MailView({
   isThreaded = false,
   onToggleThreaded
 }) {
-    if (!currentUser) {
+  if (!currentUser) {
     return (
       <div className="mail-view-container" style={{ display: "flex", alignItems: "center", justifyContent: "center", height: "100%", width: "100%" }}>
         <div style={{
@@ -71,8 +76,8 @@ export default function MailView({
   const [filterType, setFilterType] = useState('all'); // 'all' | 'unread' | 'starred'
 
   // Indexul emailului curent pentru navigare Urmatorul / Anteriorul
-  const currentIndex = selectedEmail 
-    ? emails.findIndex(e => e.id === selectedEmail.id) 
+  const currentIndex = selectedEmail
+    ? emails.findIndex(e => e.id === selectedEmail.id)
     : -1;
 
   const handleNext = () => {
@@ -208,6 +213,22 @@ export default function MailView({
               </button>
             )}
           </div>
+
+          {selectedFolder === 'TRASH' && emails.length > 0 && onEmptyTrash && (
+            <button
+              type="button"
+              onClick={() => {
+                if (window.confirm(`Sigur doriți să ștergeți definitiv toate cele ${emails.length} mesaje din Mesaje Șterse?`)) {
+                  onEmptyTrash();
+                }
+              }}
+              className="btn btn-danger btn-sm"
+              style={{ width: '100%', justifyContent: 'center', fontSize: '0.76rem', padding: '5px 8px' }}
+            >
+              <Trash2 size={13} />
+              <span>Golește Mesaje Șterse ({emails.length})</span>
+            </button>
+          )}
         </div>
 
         <div className="mail-items-container">
@@ -355,8 +376,41 @@ export default function MailView({
                 </span>
               </div>
 
-              {/* Grupul din dreapta: Raspunde, Retrimite, Marcheaza, Sterge, etc. */}
-              <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+              {/* Grupul din dreapta: Ciorna / Raspunde / Restaureaza / Sterge */}
+              <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                {selectedEmail.folder === 'DRAFTS' && (
+                  <button
+                    className="btn btn-primary"
+                    onClick={() => onOpenCompose && onOpenCompose({
+                      draftId: selectedEmail.id,
+                      to: selectedEmail.recipient || '',
+                      cc: selectedEmail.cc || '',
+                      subject: selectedEmail.subject === '(Ciornă fără subiect)' ? '' : (selectedEmail.subject || ''),
+                      bodyText: selectedEmail.body_text || '',
+                      hierarchyId: selectedEmail.hierarchy_id ? String(selectedEmail.hierarchy_id) : '',
+                      uploadedDocs: parsedAttachments.filter(a => a.download_token),
+                      skipSignatureAutoInsert: true
+                    })}
+                    title="Continuă editarea și trimiterea acestei ciorne"
+                    style={{ padding: '6px 12px', fontSize: '0.8rem', display: 'flex', alignItems: 'center', gap: '5px' }}
+                  >
+                    <FileEdit size={15} />
+                    <span>Continuă Ciorna</span>
+                  </button>
+                )}
+
+                {selectedEmail.folder === 'TRASH' && onRestoreEmail && (
+                  <button
+                    className="btn btn-primary"
+                    onClick={() => onRestoreEmail(selectedEmail.id)}
+                    title="Restaurează e-mailul din Coșul de gunoi"
+                    style={{ padding: '6px 10px', fontSize: '0.8rem', display: 'flex', alignItems: 'center', gap: '5px' }}
+                  >
+                    <RotateCcw size={15} />
+                    <span>Restaurează</span>
+                  </button>
+                )}
+
                 <button
                   className="btn btn-secondary"
                   onClick={() => onOpenCompose && onOpenCompose({
@@ -414,8 +468,8 @@ export default function MailView({
                   >
                     {selectedEmail.claimed_by_user_id ? <UserX size={15} /> : <UserCheck size={15} />}
                     <span>
-                      {selectedEmail.claimed_by_user_id === (currentUser && currentUser.id) 
-                        ? 'Eliberează' 
+                      {selectedEmail.claimed_by_user_id === (currentUser && currentUser.id)
+                        ? 'Eliberează'
                         : (selectedEmail.claimed_by_name ? `Preluat (${selectedEmail.claimed_by_name})` : 'Preia')}
                     </span>
                   </button>
@@ -455,42 +509,68 @@ export default function MailView({
                 <button
                   className="btn btn-secondary"
                   onClick={() => {
-                    if (window.confirm(`Sigur doriți să ștergeți e-mailul: "${selectedEmail.subject}"?`)) {
+                    const isTrash = selectedEmail.folder === 'TRASH';
+                    const msg = isTrash
+                      ? `Sigur doriți să ștergeți DEFINITIV e-mailul: "${selectedEmail.subject}"?`
+                      : `Mutați e-mailul "${selectedEmail.subject}" în Mesaje Șterse?`;
+                    if (window.confirm(msg)) {
                       onDeleteEmail && onDeleteEmail(selectedEmail.id);
                     }
                   }}
-                  title="Șterge definitiv e-mailul"
+                  title={selectedEmail.folder === 'TRASH' ? 'Șterge definitiv e-mailul' : 'Mută în Mesaje Șterse'}
                   style={{ padding: '6px 10px', fontSize: '0.8rem', color: '#f87171', display: 'flex', alignItems: 'center', gap: '5px' }}
                 >
                   <Trash2 size={15} />
-                  <span>Șterge</span>
+                  <span>{selectedEmail.folder === 'TRASH' ? 'Șterge Definitiv' : 'Șterge'}</span>
                 </button>
               </div>
             </div>
 
             {/* Antetul E-mailului */}
             <div className="reader-header" style={{ padding: '16px 20px', borderBottom: '1px solid var(--border-color)' }}>
-              <div style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: '16px' }}>
+              <div style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: '16px', flexWrap: 'wrap' }}>
                 <h1 className="reader-subject" style={{ fontSize: '1.25rem', margin: 0, fontWeight: 700 }}>
                   {selectedEmail.subject || '(Fără subiect)'}
                 </h1>
-                
-                {/* Selector Asignare Ierarhica */}
-                <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexShrink: 0 }}>
-                  <Tag size={14} color="#60a5fa" />
-                  <span style={{ fontSize: '0.78rem', color: 'var(--text-muted)' }}>Ierarhie:</span>
-                  <select
-                    value={selectedEmail.hierarchy_id || ''}
-                    onChange={(e) => onAssignHierarchy(selectedEmail.id, e.target.value)}
-                    style={{ fontSize: '0.8rem', padding: '5px 10px', background: 'var(--bg-secondary)', borderRadius: '6px', border: '1px solid var(--border-color)' }}
-                  >
-                    <option value="">-- Neclasificat --</option>
-                    {flatHierarchy.map(node => (
-                      <option key={node.id} value={node.id}>
-                        {' '.repeat((node.level_depth - 1) * 2)}[Niv. {node.level_depth}] {node.name}
-                      </option>
-                    ))}
-                  </select>
+
+                {/* Selectoare Dosar si Ierarhie */}
+                <div style={{ display: 'flex', alignItems: 'center', gap: '12px', flexWrap: 'wrap', flexShrink: 0 }}>
+                  {onMoveEmailToFolder && (
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                      <Folder size={14} color="#34d399" />
+                      <span style={{ fontSize: '0.78rem', color: 'var(--text-muted)' }}>Dosar:</span>
+                      <select
+                        value={selectedEmail.folder || 'INBOX'}
+                        onChange={(e) => onMoveEmailToFolder(selectedEmail.id, e.target.value)}
+                        style={{ fontSize: '0.8rem', padding: '5px 8px', background: 'var(--bg-secondary)', borderRadius: '6px', border: '1px solid var(--border-color)' }}
+                      >
+                        <option value="INBOX">Primite (Inbox)</option>
+                        <option value="SENT">Mesaje Trimise</option>
+                        <option value="DRAFTS">Ciorne</option>
+                        <option value="TRASH">Mesaje Șterse</option>
+                        {userFolders.map(f => (
+                          <option key={f.id} value={f.name}>{f.name}</option>
+                        ))}
+                      </select>
+                    </div>
+                  )}
+
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                    <Tag size={14} color="#60a5fa" />
+                    <span style={{ fontSize: '0.78rem', color: 'var(--text-muted)' }}>Ierarhie:</span>
+                    <select
+                      value={selectedEmail.hierarchy_id || ''}
+                      onChange={(e) => onAssignHierarchy(selectedEmail.id, e.target.value)}
+                      style={{ fontSize: '0.8rem', padding: '5px 10px', background: 'var(--bg-secondary)', borderRadius: '6px', border: '1px solid var(--border-color)' }}
+                    >
+                      <option value="">-- Neclasificat --</option>
+                      {flatHierarchy.map(node => (
+                        <option key={node.id} value={node.id}>
+                          {'\u00a0'.repeat((node.level_depth - 1) * 2)}[Niv. {node.level_depth}] {node.name}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
                 </div>
               </div>
 
@@ -503,6 +583,9 @@ export default function MailView({
                     <div style={{ fontWeight: 600, fontSize: '0.9rem' }}>{selectedEmail.sender_name || selectedEmail.sender_email}</div>
                     <div style={{ fontSize: '0.785rem', color: 'var(--text-muted)' }}>
                       De la: <strong>{selectedEmail.sender_email}</strong> &bull; Către: <strong>{selectedEmail.recipient}</strong>
+                      {selectedEmail.cc && (
+                        <> &bull; CC: <strong>{selectedEmail.cc}</strong></>
+                      )}
                     </div>
                   </div>
                 </div>
@@ -531,8 +614,8 @@ export default function MailView({
 
                 <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px' }}>
                   {parsedAttachments.map((att, idx) => {
-                    const downloadUrl = att.download_token 
-                      ? `/api/documents/download/${att.download_token}` 
+                    const downloadUrl = att.download_token
+                      ? `/api/documents/download/${att.download_token}`
                       : (att.url || '#');
 
                     return (
@@ -586,7 +669,7 @@ export default function MailView({
             {/* Corpul E-mailului */}
             <div className="reader-body" style={{ flex: 1, overflowY: 'auto', padding: '20px' }}>
               {selectedEmail.body_html ? (
-                <div 
+                <div
                   dangerouslySetInnerHTML={{ __html: selectedEmail.body_html }}
                   style={{
                     background: 'rgba(15, 23, 42, 0.4)',

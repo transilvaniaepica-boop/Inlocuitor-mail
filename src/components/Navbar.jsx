@@ -40,15 +40,15 @@ export default function Navbar({
           {theme === 'dark' ? <Sun size={15} color="#f59e0b" /> : <Moon size={15} color="#60a5fa" />}
         </button>
 
-        {/* Buton Agenda de Contacte */}
+        {/* Buton Address Book */}
         <button
           className="btn btn-secondary btn-sm"
           onClick={onOpenContacts}
-          title="Agendă de contacte (personale & companie)"
+          title="Address Book - toate adresele de e-mail (auto-colectate & agendă)"
           style={{ display: 'flex', alignItems: 'center', gap: '5px' }}
         >
           <Users size={14} />
-          <span>Contacte</span>
+          <span>Address Book</span>
         </button>
 
         {/* Buton Compune Mesaj */}

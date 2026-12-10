@@ -1,8 +1,8 @@
 import React, { useState } from 'react';
 import { 
-  Folder, ChevronRight, ChevronDown, Layers, Inbox, 
-  HelpCircle, Star, Sparkles, Building2, Briefcase, Cpu, Users,
-  FolderPlus, Trash2
+  Folder, ChevronRight, ChevronDown, Inbox, 
+  HelpCircle, Star, Send, FileEdit, Trash2,
+  FolderPlus, Filter, Mail
 } from 'lucide-react';
 
 export default function HierarchySidebar({
@@ -10,16 +10,19 @@ export default function HierarchySidebar({
   selectedHierarchyId,
   onSelectHierarchy,
   totalEmailsCount,
-  unreadCount,
   onDropEmailOnNode,
+  onDropEmailOnFolder,
   userFolders = [],
+  folderCounts = {},
   onCreateFolder,
   onDeleteFolder,
+  onOpenFolderRules,
   selectedFolder,
   onSelectFolder
 }) {
   const [expandedNodes, setExpandedNodes] = useState({});
   const [newFolderName, setNewFolderName] = useState('');
+  const [newFolderColor, setNewFolderColor] = useState('#3b82f6');
   const [showNewFolderInput, setShowNewFolderInput] = useState(false);
 
   const toggleExpand = (nodeId, e) => {
@@ -35,11 +38,19 @@ export default function HierarchySidebar({
     e.dataTransfer.dropEffect = 'move';
   };
 
-  const handleDrop = (e, nodeId) => {
+  const handleDropOnNode = (e, nodeId) => {
     e.preventDefault();
     const emailId = e.dataTransfer.getData('text/plain');
     if (emailId && onDropEmailOnNode) {
       onDropEmailOnNode(parseInt(emailId), nodeId);
+    }
+  };
+
+  const handleDropOnFolder = (e, folderName) => {
+    e.preventDefault();
+    const emailId = e.dataTransfer.getData('text/plain');
+    if (emailId && onDropEmailOnFolder) {
+      onDropEmailOnFolder(parseInt(emailId), folderName);
     }
   };
 
@@ -57,7 +68,7 @@ export default function HierarchySidebar({
           key={node.id} 
           style={{ display: 'flex', flexDirection: 'column' }}
           onDragOver={handleDragOver}
-          onDrop={(e) => handleDrop(e, node.id)}
+          onDrop={(e) => handleDropOnNode(e, node.id)}
         >
           <div
             className={`tree-item ${isSelected ? 'active' : ''}`}
@@ -113,17 +124,77 @@ export default function HierarchySidebar({
   const handleCreateFolderSubmit = (e) => {
     e.preventDefault();
     if (newFolderName.trim() && onCreateFolder) {
-      onCreateFolder(newFolderName.trim());
+      onCreateFolder(newFolderName.trim(), newFolderColor);
       setNewFolderName('');
       setShowNewFolderInput(false);
     }
   };
 
+  const customCounts = (folderCounts && folderCounts.custom) || {};
+
   return (
     <aside className="sidebar">
+      {/* Dosare Standard Sistem */}
+      <div className="sidebar-header">
+        <h3>Dosare Mail</h3>
+      </div>
+      <div className="tree-list" style={{ borderBottom: '1px solid var(--border-color)', paddingBottom: '10px' }}>
+        <div
+          className={`tree-item ${selectedFolder === 'INBOX' ? 'active' : ''}`}
+          onDragOver={handleDragOver}
+          onDrop={(e) => handleDropOnFolder(e, 'INBOX')}
+          onClick={() => {
+            if (onSelectHierarchy) onSelectHierarchy('');
+            if (onSelectFolder) onSelectFolder('INBOX');
+          }}
+        >
+          <Inbox size={16} style={{ marginRight: '8px', color: '#60a5fa' }} />
+          <span className="tree-node-title">Primite (Inbox)</span>
+          {folderCounts.INBOX > 0 && <span className="tree-count-badge">{folderCounts.INBOX}</span>}
+        </div>
+
+        <div
+          className={`tree-item ${selectedFolder === 'SENT' ? 'active' : ''}`}
+          onClick={() => {
+            if (onSelectHierarchy) onSelectHierarchy('');
+            if (onSelectFolder) onSelectFolder('SENT');
+          }}
+        >
+          <Send size={15} style={{ marginRight: '8px', color: '#34d399' }} />
+          <span className="tree-node-title">Mesaje Trimise</span>
+          {folderCounts.SENT > 0 && <span className="tree-count-badge">{folderCounts.SENT}</span>}
+        </div>
+
+        <div
+          className={`tree-item ${selectedFolder === 'DRAFTS' ? 'active' : ''}`}
+          onClick={() => {
+            if (onSelectHierarchy) onSelectHierarchy('');
+            if (onSelectFolder) onSelectFolder('DRAFTS');
+          }}
+        >
+          <FileEdit size={15} style={{ marginRight: '8px', color: '#fbbf24' }} />
+          <span className="tree-node-title">Ciorne</span>
+          {folderCounts.DRAFTS > 0 && <span className="tree-count-badge">{folderCounts.DRAFTS}</span>}
+        </div>
+
+        <div
+          className={`tree-item ${selectedFolder === 'TRASH' ? 'active' : ''}`}
+          onDragOver={handleDragOver}
+          onDrop={(e) => handleDropOnFolder(e, 'TRASH')}
+          onClick={() => {
+            if (onSelectHierarchy) onSelectHierarchy('');
+            if (onSelectFolder) onSelectFolder('TRASH');
+          }}
+        >
+          <Trash2 size={15} style={{ marginRight: '8px', color: '#f87171' }} />
+          <span className="tree-node-title">Mesaje Șterse</span>
+          {folderCounts.TRASH > 0 && <span className="tree-count-badge">{folderCounts.TRASH}</span>}
+        </div>
+      </div>
+
       {/* Filtre Rapide Generale */}
       <div className="sidebar-header">
-        <h3>Navigare & Filtre</h3>
+        <h3>Navigare &amp; Filtre</h3>
       </div>
       <div className="tree-list" style={{ borderBottom: '1px solid var(--border-color)', paddingBottom: '10px' }}>
         <div
@@ -133,7 +204,7 @@ export default function HierarchySidebar({
             onSelectHierarchy('');
           }}
         >
-          <Inbox size={16} style={{ marginRight: '8px', color: '#60a5fa' }} />
+          <Mail size={16} style={{ marginRight: '8px', color: '#818cf8' }} />
           <span className="tree-node-title">Toate E-mailurile</span>
           <span className="tree-count-badge">{totalEmailsCount}</span>
         </div>
@@ -161,28 +232,49 @@ export default function HierarchySidebar({
         </div>
       </div>
 
-      {/* Dosare Personale */}
-      <div className="sidebar-header" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+      {/* Dosare Personale + Reguli Automate */}
+      <div className="sidebar-header" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '6px' }}>
         <h3>Dosare Personale</h3>
-        <button
-          type="button"
-          onClick={() => setShowNewFolderInput(!showNewFolderInput)}
-          style={{ background: 'none', border: 'none', color: '#60a5fa', cursor: 'pointer', padding: '2px', display: 'flex' }}
-          title="Creează dosar nou"
-        >
-          <FolderPlus size={15} />
-        </button>
+        <div style={{ display: 'flex', alignItems: 'center', gap: '4px' }}>
+          {onOpenFolderRules && (
+            <button
+              type="button"
+              onClick={() => onOpenFolderRules('')}
+              style={{ background: 'rgba(59, 130, 246, 0.12)', border: '1px solid rgba(59, 130, 246, 0.3)', borderRadius: '4px', color: '#93c5fd', cursor: 'pointer', padding: '3px 6px', fontSize: '0.68rem', display: 'flex', alignItems: 'center', gap: '3px' }}
+              title="Setează ce adrese de mail intră automat în anumite dosare"
+            >
+              <Filter size={11} />
+              <span>Reguli</span>
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={() => setShowNewFolderInput(!showNewFolderInput)}
+            style={{ background: 'rgba(16, 185, 129, 0.15)', border: '1px solid rgba(16, 185, 129, 0.35)', borderRadius: '4px', color: '#86efac', cursor: 'pointer', padding: '3px 6px', fontSize: '0.68rem', display: 'flex', alignItems: 'center', gap: '3px' }}
+            title="Adaugă un dosar personal nou"
+          >
+            <FolderPlus size={12} />
+            <span>+ Dosar</span>
+          </button>
+        </div>
       </div>
 
       {showNewFolderInput && (
-        <form onSubmit={handleCreateFolderSubmit} style={{ padding: '0 10px 8px 10px', display: 'flex', gap: '4px' }}>
+        <form onSubmit={handleCreateFolderSubmit} style={{ padding: '0 10px 8px 10px', display: 'flex', gap: '4px', alignItems: 'center' }}>
+          <input
+            type="color"
+            value={newFolderColor}
+            onChange={(e) => setNewFolderColor(e.target.value)}
+            style={{ width: '26px', height: '26px', padding: '1px', borderRadius: '4px', cursor: 'pointer' }}
+            title="Culoare dosar"
+          />
           <input
             type="text"
             required
             autoFocus
             value={newFolderName}
             onChange={(e) => setNewFolderName(e.target.value)}
-            placeholder="Nume dosar..."
+            placeholder="Nume dosar nou..."
             style={{ flex: 1, padding: '4px 8px', fontSize: '0.785rem' }}
           />
           <button type="submit" className="btn btn-primary btn-sm" style={{ padding: '4px 8px', fontSize: '0.75rem' }}>
@@ -192,34 +284,60 @@ export default function HierarchySidebar({
       )}
 
       <div className="tree-list" style={{ borderBottom: '1px solid var(--border-color)', paddingBottom: '10px' }}>
-        {userFolders && userFolders.map(f => (
-          <div
-            key={f.id}
-            className={`tree-item ${selectedFolder === f.name ? 'active' : ''}`}
-            onClick={() => {
-              if (onSelectHierarchy) onSelectHierarchy('');
-              if (onSelectFolder) onSelectFolder(f.name);
-            }}
-            style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}
-          >
-            <div style={{ display: 'flex', alignItems: 'center', gap: '8px', overflow: 'hidden' }}>
-              <Folder size={15} style={{ color: f.color || '#3b82f6', flexShrink: 0 }} />
-              <span className="tree-node-title">{f.name}</span>
-            </div>
-            {onDeleteFolder && (
-              <span
-                onClick={(e) => {
-                  e.stopPropagation();
-                  onDeleteFolder(f);
-                }}
-                style={{ cursor: 'pointer', color: 'var(--text-muted)', padding: '2px' }}
-                title="Șterge dosar"
-              >
-                <Trash2 size={12} />
-              </span>
-            )}
+        {(!userFolders || userFolders.length === 0) ? (
+          <div style={{ padding: '6px 12px', fontSize: '0.74rem', color: 'var(--text-muted)' }}>
+            Apăsați „+ Dosar” pentru a crea un dosar propriu.
           </div>
-        ))}
+        ) : (
+          userFolders.map(f => (
+            <div
+              key={f.id}
+              className={`tree-item ${selectedFolder === f.name ? 'active' : ''}`}
+              onDragOver={handleDragOver}
+              onDrop={(e) => handleDropOnFolder(e, f.name)}
+              onClick={() => {
+                if (onSelectHierarchy) onSelectHierarchy('');
+                if (onSelectFolder) onSelectFolder(f.name);
+              }}
+              style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}
+              title={`Trageți un e-mail aici pentru mutare în "${f.name}"`}
+            >
+              <div style={{ display: 'flex', alignItems: 'center', gap: '8px', overflow: 'hidden' }}>
+                <Folder size={15} style={{ color: f.color || '#3b82f6', flexShrink: 0 }} />
+                <span className="tree-node-title">{f.name}</span>
+              </div>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '4px' }}>
+                {customCounts[f.name] > 0 && (
+                  <span className="tree-count-badge">{customCounts[f.name]}</span>
+                )}
+                {onOpenFolderRules && (
+                  <span
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onOpenFolderRules(f.name);
+                    }}
+                    style={{ cursor: 'pointer', color: '#93c5fd', padding: '2px' }}
+                    title={`Setează reguli adrese → ${f.name}`}
+                  >
+                    <Filter size={12} />
+                  </span>
+                )}
+                {onDeleteFolder && (
+                  <span
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onDeleteFolder(f);
+                    }}
+                    style={{ cursor: 'pointer', color: 'var(--text-muted)', padding: '2px' }}
+                    title="Șterge dosar"
+                  >
+                    <Trash2 size={12} />
+                  </span>
+                )}
+              </div>
+            </div>
+          ))
+        )}
       </div>
 
       {/* Structura Ierarhica Arbore */}

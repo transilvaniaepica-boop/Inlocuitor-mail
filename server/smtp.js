@@ -15,17 +15,37 @@ function resolveServiceType(settings = {}) {
   return "smtp";
 }
 
+function parseRecipientList(val) {
+  if (!val) return [];
+  if (Array.isArray(val)) return val.map(v => String(v).trim()).filter(Boolean);
+  return String(val)
+    .split(',')
+    .map(s => s.trim())
+    .filter(Boolean);
+}
+
+function extractBareEmail(str) {
+  const match = String(str).match(/<([^<>]+)>/);
+  return match ? match[1].trim() : String(str).trim();
+}
+
 // -------------------------------------------------------------
 // EXPEDIERE PRIN RESEND API (HTTPS PORT 443 - PERMIS PE RENDER)
 // -------------------------------------------------------------
-async function sendViaResend({ apiKey, from, to, subject, html, text, attachments = [] }) {
+async function sendViaResend({ apiKey, from, to, cc, subject, html, text, attachments = [] }) {
+  const toList = parseRecipientList(to);
+  const ccList = parseRecipientList(cc);
   const payload = {
     from: from,
-    to: Array.isArray(to) ? to : [to],
+    to: toList,
     subject: subject || "(Fără subiect)",
     html: html || undefined,
     text: text || undefined
   };
+
+  if (ccList.length > 0) {
+    payload.cc = ccList;
+  }
 
   if (attachments && attachments.length > 0) {
     payload.attachments = attachments.map(att => ({
@@ -55,14 +75,20 @@ async function sendViaResend({ apiKey, from, to, subject, html, text, attachment
 // -------------------------------------------------------------
 // EXPEDIERE PRIN BREVO API (HTTPS PORT 443 - PERMIS PE RENDER)
 // -------------------------------------------------------------
-async function sendViaBrevo({ apiKey, fromName, fromEmail, to, subject, html, text, attachments = [] }) {
+async function sendViaBrevo({ apiKey, fromName, fromEmail, to, cc, subject, html, text, attachments = [] }) {
+  const toList = parseRecipientList(to).map(e => ({ email: extractBareEmail(e) }));
+  const ccList = parseRecipientList(cc).map(e => ({ email: extractBareEmail(e) }));
   const payload = {
     sender: { name: fromName || "Expeditor", email: fromEmail },
-    to: Array.isArray(to) ? to.map(e => ({ email: e })) : [{ email: to }],
+    to: toList,
     subject: subject || "(Fără subiect)",
     htmlContent: html || undefined,
     textContent: text || undefined
   };
+
+  if (ccList.length > 0) {
+    payload.cc = ccList;
+  }
 
   if (attachments && attachments.length > 0) {
     payload.attachment = attachments.map(att => ({
@@ -195,7 +221,7 @@ async function testSmtpConnection(settings, user = null) {
 // -------------------------------------------------------------
 // EXPEDIERE PRINCIPALA (CU TRANSFORMARE LINK-URI SI ATAȘAMENTE)
 // -------------------------------------------------------------
-async function sendEmailWithLinks({ settings = {}, user = null, to, subject, bodyHtml, bodyText, documents = [], reqBaseUrl }) {
+async function sendEmailWithLinks({ settings = {}, user = null, to, cc, subject, bodyHtml, bodyText, documents = [], reqBaseUrl }) {
   let finalHtml = bodyHtml || (bodyText ? bodyText.replace(/\n/g, "<br>") : "");
   let finalText = bodyText || "";
 
@@ -276,6 +302,7 @@ async function sendEmailWithLinks({ settings = {}, user = null, to, subject, bod
       apiKey,
       from: fromAddress,
       to,
+      cc,
       subject,
       html: finalHtml,
       text: finalText,
@@ -307,6 +334,7 @@ async function sendEmailWithLinks({ settings = {}, user = null, to, subject, bod
       fromName: senderDisplayName,
       fromEmail: fromEmail,
       to,
+      cc,
       subject,
       html: finalHtml,
       text: finalText,
@@ -327,6 +355,7 @@ async function sendEmailWithLinks({ settings = {}, user = null, to, subject, bod
   const mailOptions = {
     from: `"${(user && user.display_name) ? user.display_name : senderAddress}" <${senderAddress}>`,
     to: to,
+    cc: cc || undefined,
     subject: subject || "(Fără subiect)",
     text: finalText,
     html: finalHtml,

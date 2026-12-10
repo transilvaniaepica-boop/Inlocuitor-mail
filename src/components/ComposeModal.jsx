@@ -9,7 +9,10 @@ export default function ComposeModal({ isOpen, onClose, onEmailSent, flatHierarc
   const [bodyText, setBodyText] = useState('');
   const [selectedHierarchyId, setSelectedHierarchyId] = useState('');
   const [uploadedDocs, setUploadedDocs] = useState([]);
+  const [draftId, setDraftId] = useState(null);
   const [isUploading, setIsUploading] = useState(false);
+  const [isDraggingFile, setIsDraggingFile] = useState(false);
+  const [isSavingDraft, setIsSavingDraft] = useState(false);
   const [isSending, setIsSending] = useState(false);
   const [statusMsg, setStatusMsg] = useState(null);
 
@@ -74,10 +77,25 @@ export default function ComposeModal({ isOpen, onClose, onEmailSent, flatHierarc
     }
 
     const activeNode = flatHierarchy.find(n => String(n.id) === String(targetHId));
+    const userLastName = (currentUser && (currentUser.lastName || currentUser.last_name)) || '';
+    const userFirstName = (currentUser && (currentUser.firstName || currentUser.first_name)) || '';
+    const fullName = [userLastName, userFirstName].filter(Boolean).join(' ').trim()
+      || (currentUser && (currentUser.displayName || currentUser.display_name))
+      || '';
+    const userMail = (currentUser && (currentUser.signatureEmail || currentUser.signature_email || currentUser.email)) || '';
+    const userPhone = (currentUser && currentUser.phone) || '';
+
     const formatted = template
-      .replace(/{name}/g, (currentUser && (currentUser.displayName || currentUser.display_name)) || '')
+      .replace(/{nume}/g, userLastName)
+      .replace(/{last_name}/g, userLastName)
+      .replace(/{prenume}/g, userFirstName)
+      .replace(/{first_name}/g, userFirstName)
+      .replace(/{telefon}/g, userPhone)
+      .replace(/{phone}/g, userPhone)
+      .replace(/{mail}/g, userMail)
+      .replace(/{email}/g, (currentUser && currentUser.email) || userMail)
+      .replace(/{name}/g, fullName)
       .replace(/{job_title}/g, (currentUser && (currentUser.jobTitle || currentUser.job_title)) || '')
-      .replace(/{email}/g, (currentUser && currentUser.email) || '')
       .replace(/{hierarchy}/g, (activeNode && activeNode.name) || (currentUser && currentUser.hierarchyName) || '');
 
     return {
@@ -117,7 +135,11 @@ export default function ComposeModal({ isOpen, onClose, onEmailSent, flatHierarc
       setShowCc(Boolean(initialData.cc));
       setSubject(initialData.subject || "");
       setSelectedHierarchyId(initialHId);
-      if (initialData.bodyText) {
+      setDraftId(initialData.draftId || null);
+      setUploadedDocs(Array.isArray(initialData.uploadedDocs) ? initialData.uploadedDocs : []);
+      if (initialData.skipSignatureAutoInsert) {
+        setBodyText(initialData.bodyText || "");
+      } else if (initialData.bodyText) {
         setBodyText(resolved.block ? `${resolved.block}${initialData.bodyText}` : initialData.bodyText);
       } else {
         setBodyText(resolved.block || "");
@@ -128,9 +150,11 @@ export default function ComposeModal({ isOpen, onClose, onEmailSent, flatHierarc
       setShowCc(false);
       setSubject("");
       setSelectedHierarchyId(initialHId);
+      setDraftId(null);
+      setUploadedDocs([]);
       setBodyText(resolved.block || "");
     }
-    setUploadedDocs([]);
+    setIsDraggingFile(false);
     setStatusMsg(null);
     setSuggestions([]);
   };
@@ -169,7 +193,7 @@ export default function ComposeModal({ isOpen, onClose, onEmailSent, flatHierarc
     const currentQuery = parts[parts.length - 1].trim().toLowerCase();
 
     if (currentQuery.length >= 1) {
-      const matches = contacts.filter(c => 
+      const matches = contacts.filter(c =>
         (c.name && c.name.toLowerCase().includes(currentQuery)) ||
         (c.email && c.email.toLowerCase().includes(currentQuery))
       );
@@ -196,8 +220,8 @@ export default function ComposeModal({ isOpen, onClose, onEmailSent, flatHierarc
     setActiveSuggestionField(null);
   };
 
-  const handleFileSelect = async (e) => {
-    const selected = Array.from(e.target.files);
+  const uploadFiles = async (fileList) => {
+    const selected = Array.from(fileList || []);
     if (selected.length === 0) return;
 
     setIsUploading(true);
@@ -209,7 +233,8 @@ export default function ComposeModal({ isOpen, onClose, onEmailSent, flatHierarc
     });
 
     try {
-      const res = await fetch('/api/documents/upload', { credentials: 'include',
+      const res = await fetch('/api/documents/upload', {
+        credentials: 'include',
         method: 'POST',
         body: formData
       });
@@ -219,9 +244,9 @@ export default function ComposeModal({ isOpen, onClose, onEmailSent, flatHierarc
       }
 
       setUploadedDocs(prev => [...prev, ...data.documents]);
-      setStatusMsg({ 
-        type: 'success', 
-        text: `✓ ${data.documents.length} fișier(e) încărcat(e) cu succes! Vor fi transformate automat în link-uri securizate de descărcare.` 
+      setStatusMsg({
+        type: 'success',
+        text: `✓ ${data.documents.length} fișier(e) încărcat(e) cu succes! Vor fi transformate automat în link-uri securizate de descărcare.`
       });
     } catch (err) {
       setStatusMsg({ type: 'error', text: err.message });
@@ -230,8 +255,73 @@ export default function ComposeModal({ isOpen, onClose, onEmailSent, flatHierarc
     }
   };
 
+  const handleFileSelect = async (e) => {
+    const selected = Array.from(e.target.files || []);
+    e.target.value = '';
+    await uploadFiles(selected);
+  };
+
+  const handleFileDragOver = (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    if (e.dataTransfer) {
+      e.dataTransfer.dropEffect = 'copy';
+    }
+    if (!isDraggingFile) setIsDraggingFile(true);
+  };
+
+  const handleFileDragLeave = (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    setIsDraggingFile(false);
+  };
+
+  const handleFileDrop = async (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    setIsDraggingFile(false);
+    if (isUploading) return;
+
+    const droppedFiles = e.dataTransfer ? e.dataTransfer.files : null;
+    if (droppedFiles && droppedFiles.length > 0) {
+      await uploadFiles(droppedFiles);
+    }
+  };
+
   const handleRemoveDoc = (index) => {
     setUploadedDocs(prev => prev.filter((_, i) => i !== index));
+  };
+
+  const handleSaveDraft = async () => {
+    setIsSavingDraft(true);
+    setStatusMsg({ type: 'info', text: 'Se salvează mesajul în Ciorne...' });
+    try {
+      const res = await fetch('/api/drafts', {
+        credentials: 'include',
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          draftId,
+          to: to.trim(),
+          cc: cc.trim(),
+          subject: subject.trim(),
+          bodyText: bodyText,
+          hierarchyId: selectedHierarchyId || null,
+          documentIds: uploadedDocs.map(d => d.id).filter(Boolean)
+        })
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Eroare la salvarea ciornei');
+      setDraftId(data.draftId);
+      setStatusMsg({ type: 'success', text: '✓ Mesajul a fost salvat în folderul Ciorne.' });
+      if (onEmailSent) {
+        onEmailSent('Mesajul a fost salvat în Ciorne.', true);
+      }
+    } catch (err) {
+      setStatusMsg({ type: 'error', text: err.message });
+    } finally {
+      setIsSavingDraft(false);
+    }
   };
 
   const handleSubmit = async (e) => {
@@ -242,18 +332,21 @@ export default function ComposeModal({ isOpen, onClose, onEmailSent, flatHierarc
     }
 
     setIsSending(true);
-    setStatusMsg({ type: 'info', text: 'Se trimite e-mailul prin serverul Outgoing (SMTP)...' });
+    setStatusMsg({ type: 'info', text: 'Se trimite e-mailul...' });
 
     try {
-      const res = await fetch('/api/mail/send', { credentials: 'include',
+      const res = await fetch('/api/mail/send', {
+        credentials: 'include',
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           to: to.trim(),
+          cc: cc.trim(),
           subject: subject.trim(),
           bodyText: bodyText,
           hierarchyId: selectedHierarchyId || null,
-          documentIds: uploadedDocs.map(d => d.id)
+          documentIds: uploadedDocs.map(d => d.id).filter(Boolean),
+          draftId: draftId
         })
       });
 
@@ -274,8 +367,17 @@ export default function ComposeModal({ isOpen, onClose, onEmailSent, flatHierarc
   };
 
   return (
-    <div className="modal-overlay">
-      <div className="modal-content" style={{ maxWidth: '680px', width: '92%' }}>
+    <div
+      className="modal-overlay"
+      onDragOver={(e) => { e.preventDefault(); }}
+      onDrop={(e) => { e.preventDefault(); }}
+    >
+      <div
+        className="modal-content"
+        style={{ maxWidth: '680px', width: '92%', maxHeight: '92vh', overflowY: 'auto' }}
+        onDragOver={handleFileDragOver}
+        onDrop={handleFileDrop}
+      >
         <div className="modal-header">
           <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
             <div style={{ background: '#2563eb', padding: '6px', borderRadius: '8px', color: '#fff', display: 'flex' }}>
@@ -480,18 +582,29 @@ export default function ComposeModal({ isOpen, onClose, onEmailSent, flatHierarc
             />
           </div>
 
-          {/* ZONA DOCUMENTELOR TRANSFORMATE IN LINK */}
-          <div style={{
-            background: 'var(--bg-secondary, rgba(255,255,255,0.03))',
-            border: '1px dashed rgba(255, 255, 255, 0.2)',
-            borderRadius: '8px',
-            padding: '14px',
-            marginBottom: '16px'
-          }}>
+          {/* ZONA DOCUMENTELOR TRANSFORMATE IN LINK (CU DRAG & DROP) */}
+          <div
+            onDragEnter={handleFileDragOver}
+            onDragOver={handleFileDragOver}
+            onDragLeave={handleFileDragLeave}
+            onDrop={handleFileDrop}
+            style={{
+              background: isDraggingFile ? 'rgba(59, 130, 246, 0.16)' : 'var(--bg-secondary, rgba(255,255,255,0.03))',
+              border: isDraggingFile ? '2px dashed #60a5fa' : '1px dashed rgba(255, 255, 255, 0.25)',
+              borderRadius: '8px',
+              padding: '14px',
+              marginBottom: '16px',
+              transition: 'all 0.15s ease'
+            }}
+          >
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '8px' }}>
               <div style={{ display: 'flex', alignItems: 'center', gap: '6px', fontSize: '0.85rem', fontWeight: 600 }}>
                 <Link2 size={16} color="#38bdf8" />
-                <span>Documente Atașate &rarr; Transformare Automată în Link</span>
+                <span>
+                  {isDraggingFile
+                    ? 'Eliberați fișierele aici pentru încărcare!'
+                    : 'Documente Atașate (Drag & Drop) → Transformare Automată în Link'}
+                </span>
               </div>
 
               <label className="btn btn-secondary" style={{ cursor: isUploading ? 'not-allowed' : 'pointer', fontSize: '0.785rem', padding: '5px 10px', display: 'flex', alignItems: 'center', gap: '5px' }}>
@@ -508,7 +621,7 @@ export default function ComposeModal({ isOpen, onClose, onEmailSent, flatHierarc
             </div>
 
             <p style={{ margin: '0 0 10px 0', fontSize: '0.75rem', color: 'var(--text-muted)' }}>
-              Orice fișier încărcat este păstrat în siguranță pe server, iar în e-mailul destinatarului va fi inserat automat un link securizat de descărcare directă (fără limite de dimensiune email).
+              Trageți și plasați fișierele direct în această casetă (sau în fereastră) ori apăsați „Atașează Documente”. Fișierele primesc automat link securizat de descărcare.
             </p>
 
             {uploadedDocs.length > 0 && (
@@ -526,10 +639,12 @@ export default function ComposeModal({ isOpen, onClose, onEmailSent, flatHierarc
                   }}>
                     <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
                       <FileText size={16} color="#60a5fa" />
-                      <span style={{ fontWeight: 600 }}>{doc.original_filename}</span>
-                      <span style={{ color: 'var(--text-muted)', fontSize: '0.75rem' }}>
-                        ({(doc.file_size / (1024 * 1024)).toFixed(2)} MB)
-                      </span>
+                      <span style={{ fontWeight: 600 }}>{doc.original_filename || doc.filename}</span>
+                      {(doc.file_size || doc.size) && (
+                        <span style={{ color: 'var(--text-muted)', fontSize: '0.75rem' }}>
+                          ({((doc.file_size || doc.size) / (1024 * 1024)).toFixed(2)} MB)
+                        </span>
+                      )}
                     </div>
 
                     <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
@@ -558,24 +673,36 @@ export default function ComposeModal({ isOpen, onClose, onEmailSent, flatHierarc
             )}
           </div>
 
-          <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '10px' }}>
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
             <button
               type="button"
               className="btn btn-secondary"
-              onClick={onClose}
-              disabled={isSending || isUploading}
+              onClick={handleSaveDraft}
+              disabled={isSending || isUploading || isSavingDraft}
+              title="Salvează mesajul curent în dosarul Ciorne"
             >
-              Anulează
+              {isSavingDraft ? 'Se salvează...' : 'Salvează ca Ciornă'}
             </button>
-            <button
-              type="submit"
-              className="btn btn-primary"
-              disabled={isSending || isUploading}
-              style={{ display: 'flex', alignItems: 'center', gap: '8px', padding: '8px 18px' }}
-            >
-              <Send size={16} />
-              <span>{isSending ? 'Se trimite...' : 'Trimite E-mail'}</span>
-            </button>
+
+            <div style={{ display: 'flex', gap: '10px' }}>
+              <button
+                type="button"
+                className="btn btn-secondary"
+                onClick={onClose}
+                disabled={isSending || isUploading}
+              >
+                Anulează
+              </button>
+              <button
+                type="submit"
+                className="btn btn-primary"
+                disabled={isSending || isUploading}
+                style={{ display: 'flex', alignItems: 'center', gap: '8px', padding: '8px 18px' }}
+              >
+                <Send size={16} />
+                <span>{isSending ? 'Se trimite...' : 'Trimite E-mail'}</span>
+              </button>
+            </div>
           </div>
         </form>
       </div>

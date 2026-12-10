@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from 'react';
-import { 
-  Layers, Users, Server, FileText, Plus, Edit, Trash2, 
+import {
+  Layers, Users, Server, FileText, Plus, Edit, Trash2,
   Check, X, QrCode, Smartphone, RefreshCw, Send, Key, ShieldCheck, Shield,
   ChevronRight, CornerDownRight, CheckCircle2, AlertTriangle,
   UserPlus, Briefcase, Tag, UserCheck
@@ -32,12 +32,20 @@ export default function AdminPanel({
   const [users, setUsers] = useState([]);
   const [userModalOpen, setUserModalOpen] = useState(false);
   const [editingUser, setEditingUser] = useState(null);
-  
+
   // Campuri formular utilizator
   const [userFormUsername, setUserFormUsername] = useState('');
   const [userFormDisplayName, setUserFormDisplayName] = useState('');
+  const [userFormFirstName, setUserFormFirstName] = useState('');
+  const [userFormLastName, setUserFormLastName] = useState('');
+  const [userFormPhone, setUserFormPhone] = useState('');
+  const [userFormSignatureEmail, setUserFormSignatureEmail] = useState('');
   const [userFormEmail, setUserFormEmail] = useState('');
   const [userFormPassword, setUserFormPassword] = useState('');
+
+  // Editare inline campuri semnatura direct in arborele ierarhic (doar admin)
+  const [inlineSigUserId, setInlineSigUserId] = useState(null);
+  const [inlineSigForm, setInlineSigForm] = useState({ last_name: '', first_name: '', signature_email: '', phone: '' });
   const [userFormRole, setUserFormRole] = useState('user');
   const [userFormJobTitle, setUserFormJobTitle] = useState('');
   const [userFormHierarchyId, setUserFormHierarchyId] = useState('');
@@ -254,6 +262,10 @@ export default function AdminPanel({
     setEditingUser(null);
     setUserFormUsername('');
     setUserFormDisplayName('');
+    setUserFormFirstName('');
+    setUserFormLastName('');
+    setUserFormPhone('');
+    setUserFormSignatureEmail('');
     setUserFormEmail('');
     setUserFormPassword('');
     setUserFormRole('user');
@@ -274,6 +286,10 @@ export default function AdminPanel({
     setEditingUser(user);
     setUserFormUsername(user.username);
     setUserFormDisplayName(user.display_name);
+    setUserFormFirstName(user.first_name || '');
+    setUserFormLastName(user.last_name || '');
+    setUserFormPhone(user.phone || '');
+    setUserFormSignatureEmail(user.signature_email || user.email || '');
     setUserFormEmail(user.email || '');
     setUserFormPassword('');
     setUserFormRole(user.role || 'user');
@@ -290,16 +306,55 @@ export default function AdminPanel({
     setUserModalOpen(true);
   };
 
+  const handleOpenInlineSigProfile = (u) => {
+    if (inlineSigUserId === u.id) {
+      setInlineSigUserId(null);
+      return;
+    }
+    setInlineSigUserId(u.id);
+    setInlineSigForm({
+      last_name: u.last_name || '',
+      first_name: u.first_name || '',
+      signature_email: u.signature_email || u.email || '',
+      phone: u.phone || ''
+    });
+  };
+
+  const handleSaveInlineSigProfile = async (e, userId) => {
+    e.preventDefault();
+    try {
+      const res = await fetch(`/api/admin/users/${userId}/signature-profile`, {
+        credentials: 'include',
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(inlineSigForm)
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Eroare la salvare');
+      onShowToast('Datele de semnătură (Nume, Prenume, Mail, Telefon) au fost salvate!', 'success');
+      setInlineSigUserId(null);
+      fetchUsers();
+      if (onReloadHierarchy) onReloadHierarchy();
+    } catch (err) {
+      onShowToast(err.message, 'error');
+    }
+  };
+
   const handleSaveUser = async (e) => {
     e.preventDefault();
     try {
       if (editingUser) {
         // Editare
-        const res = await fetch(`/api/admin/users/${editingUser.id}`, { credentials: 'include',
+        const res = await fetch(`/api/admin/users/${editingUser.id}`, {
+          credentials: 'include',
           method: 'PUT',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
             display_name: userFormDisplayName,
+            first_name: userFormFirstName,
+            last_name: userFormLastName,
+            phone: userFormPhone,
+            signature_email: userFormSignatureEmail,
             email: userFormEmail,
             role: userFormRole,
             job_title: userFormJobTitle,
@@ -320,12 +375,17 @@ export default function AdminPanel({
         onShowToast('Utilizatorul și setările sale de e-mail au fost actualizate!', 'success');
       } else {
         // Adaugare utilizator nou
-        const res = await fetch('/api/admin/users', { credentials: 'include',
+        const res = await fetch('/api/admin/users', {
+          credentials: 'include',
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
             username: userFormUsername,
             display_name: userFormDisplayName,
+            first_name: userFormFirstName,
+            last_name: userFormLastName,
+            phone: userFormPhone,
+            signature_email: userFormSignatureEmail,
             email: userFormEmail,
             password: userFormPassword,
             role: userFormRole,
@@ -404,7 +464,8 @@ export default function AdminPanel({
     e.preventDefault();
     try {
       if (editingNode) {
-        const res = await fetch(`/api/hierarchy/${editingNode.id}`, { credentials: 'include',
+        const res = await fetch(`/api/hierarchy/${editingNode.id}`, {
+          credentials: 'include',
           method: 'PUT',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
@@ -417,7 +478,8 @@ export default function AdminPanel({
         if (!res.ok) throw new Error('Eroare la actualizarea denumirii');
         onShowToast('Denumire nivel actualizată cu succes!', 'success');
       } else {
-        const res = await fetch('/api/hierarchy', { credentials: 'include',
+        const res = await fetch('/api/hierarchy', {
+          credentials: 'include',
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
@@ -472,7 +534,8 @@ export default function AdminPanel({
 
   const handleToggle2FA = async (userId, newStatus) => {
     try {
-      const res = await fetch(`/api/admin/users/${userId}/toggle-2fa`, { credentials: 'include',
+      const res = await fetch(`/api/admin/users/${userId}/toggle-2fa`, {
+        credentials: 'include',
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ enabled: newStatus })
@@ -489,7 +552,8 @@ export default function AdminPanel({
   const handleTest2FACode = async () => {
     if (!verifyTestCode || verifyTestCode.length !== 6) return;
     try {
-      const res = await fetch('/api/auth/verify-2fa', { credentials: 'include',
+      const res = await fetch('/api/auth/verify-2fa', {
+        credentials: 'include',
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ token: verifyTestCode })
@@ -509,7 +573,8 @@ export default function AdminPanel({
     setIsTestingImap(true);
     setImapTestResult(null);
     try {
-      const res = await fetch('/api/imap/test', { credentials: 'include',
+      const res = await fetch('/api/imap/test', {
+        credentials: 'include',
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(imapSettings)
@@ -523,12 +588,13 @@ export default function AdminPanel({
     }
   };
 
-  
-    const handleTestSmtp = async () => {
+
+  const handleTestSmtp = async () => {
     setIsTestingSmtp(true);
     setSmtpTestResult(null);
     try {
-      const res = await fetch('/api/smtp/test', { credentials: 'include',
+      const res = await fetch('/api/smtp/test', {
+        credentials: 'include',
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(imapSettings)
@@ -545,7 +611,8 @@ export default function AdminPanel({
   const handleSaveImap = async (e) => {
     e.preventDefault();
     try {
-      const res = await fetch('/api/settings/mail', { credentials: 'include',
+      const res = await fetch('/api/settings/mail', {
+        credentials: 'include',
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(imapSettings)
@@ -561,7 +628,8 @@ export default function AdminPanel({
   const handleChangeAdminPassword = async (e) => {
     e.preventDefault();
     try {
-      const res = await fetch('/api/admin/change-password', { credentials: 'include',
+      const res = await fetch('/api/admin/change-password', {
+        credentials: 'include',
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -585,7 +653,7 @@ export default function AdminPanel({
 
     return nodes.map(node => (
       <div key={node.id} style={{ marginBottom: '10px' }}>
-        <div 
+        <div
           className="hierarchy-node-card"
           style={{ marginLeft: `${(depth - 1) * 28}px`, borderLeft: `4px solid ${node.color || '#3b82f6'}` }}
         >
@@ -611,37 +679,120 @@ export default function AdminPanel({
                   </span>
                 )}
               </div>
-              
+
               {node.description && (
                 <div style={{ fontSize: '0.8rem', color: 'var(--text-secondary)' }}>
                   {node.description}
                 </div>
               )}
 
-              {/* Utilizatori asignati pe acest nivel */}
+              {/* Utilizatori asignati pe acest nivel (cu editare rapida date semnatura Nume, Prenume, Mail, Telefon) */}
               {node.users && node.users.length > 0 && (
-                <div style={{ display: 'flex', alignItems: 'center', gap: '6px', marginTop: '6px', flexWrap: 'wrap' }}>
-                  <Users size={12} style={{ color: '#a5b4fc' }} />
-                  <span style={{ fontSize: '0.725rem', color: '#cbd5e1' }}>Membri:</span>
-                  {node.users.map(u => (
-                    <span 
-                      key={u.id}
+                <div style={{ display: 'flex', flexDirection: 'column', gap: '6px', marginTop: '8px' }}>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
+                    <Users size={12} style={{ color: '#a5b4fc' }} />
+                    <span style={{ fontSize: '0.725rem', color: '#cbd5e1' }}>Membri (click pt Nume/Prenume/Mail/Tel semnătură):</span>
+                    {node.users.map(u => {
+                      const hasSigDetails = u.last_name || u.first_name || u.phone || u.signature_email;
+                      return (
+                        <button
+                          type="button"
+                          key={u.id}
+                          onClick={() => handleOpenInlineSigProfile(u)}
+                          title="Editează Nume, Prenume, Mail și Telefon pentru semnătură (doar admin)"
+                          style={{
+                            background: inlineSigUserId === u.id ? 'rgba(59, 130, 246, 0.3)' : 'rgba(99, 102, 241, 0.15)',
+                            border: `1px solid ${inlineSigUserId === u.id ? '#60a5fa' : 'rgba(99, 102, 241, 0.35)'}`,
+                            color: '#e0e7ff',
+                            padding: '3px 8px',
+                            borderRadius: '5px',
+                            fontSize: '0.74rem',
+                            display: 'inline-flex',
+                            alignItems: 'center',
+                            gap: '5px',
+                            cursor: 'pointer'
+                          }}
+                        >
+                          <strong>{u.display_name}</strong>
+                          {u.job_title && <span style={{ opacity: 0.75 }}>({u.job_title})</span>}
+                          {hasSigDetails && (
+                            <span style={{ fontSize: '0.68rem', color: '#86efac' }}>
+                              ✓ {[u.last_name, u.first_name].filter(Boolean).join(' ') || ''}{u.phone ? ` • ${u.phone}` : ''}
+                            </span>
+                          )}
+                          <Edit size={11} style={{ opacity: 0.8 }} />
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  {/* Formular inline exclusiv Admin pt Nume, Prenume, Mail si Telefon pt utilizatorul selectat din nivel */}
+                  {node.users.some(u => u.id === inlineSigUserId) && (
+                    <form
+                      onSubmit={(e) => handleSaveInlineSigProfile(e, inlineSigUserId)}
                       style={{
-                        background: 'rgba(99, 102, 241, 0.15)',
-                        border: '1px solid rgba(99, 102, 241, 0.3)',
-                        color: '#c7d2fe',
-                        padding: '1px 6px',
-                        borderRadius: '4px',
-                        fontSize: '0.725rem',
-                        display: 'inline-flex',
-                        alignItems: 'center',
-                        gap: '4px'
+                        background: 'rgba(15, 23, 42, 0.85)',
+                        border: '1px solid rgba(59, 130, 246, 0.4)',
+                        borderRadius: '8px',
+                        padding: '10px 12px',
+                        marginTop: '4px'
                       }}
                     >
-                      <strong>{u.display_name}</strong>
-                      {u.job_title && <span style={{ opacity: 0.8 }}>({u.job_title})</span>}
-                    </span>
-                  ))}
+                      <div style={{ fontSize: '0.74rem', fontWeight: 700, color: '#93c5fd', marginBottom: '8px' }}>
+                        Date personale pentru semnătură (editabile exclusiv din Administrare):
+                      </div>
+                      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, minmax(120px, 1fr))', gap: '8px', alignItems: 'end' }}>
+                        <div className="form-group">
+                          <label className="form-label" style={{ fontSize: '0.7rem' }}>Nume</label>
+                          <input
+                            type="text"
+                            value={inlineSigForm.last_name}
+                            onChange={(e) => setInlineSigForm({ ...inlineSigForm, last_name: e.target.value })}
+                            placeholder="ex: Popescu"
+                            style={{ padding: '5px 8px', fontSize: '0.8rem' }}
+                          />
+                        </div>
+                        <div className="form-group">
+                          <label className="form-label" style={{ fontSize: '0.7rem' }}>Prenume</label>
+                          <input
+                            type="text"
+                            value={inlineSigForm.first_name}
+                            onChange={(e) => setInlineSigForm({ ...inlineSigForm, first_name: e.target.value })}
+                            placeholder="ex: Ion"
+                            style={{ padding: '5px 8px', fontSize: '0.8rem' }}
+                          />
+                        </div>
+                        <div className="form-group">
+                          <label className="form-label" style={{ fontSize: '0.7rem' }}>Mail (Semnătură)</label>
+                          <input
+                            type="email"
+                            value={inlineSigForm.signature_email}
+                            onChange={(e) => setInlineSigForm({ ...inlineSigForm, signature_email: e.target.value })}
+                            placeholder="ion@pbasig.ro"
+                            style={{ padding: '5px 8px', fontSize: '0.8rem' }}
+                          />
+                        </div>
+                        <div className="form-group">
+                          <label className="form-label" style={{ fontSize: '0.7rem' }}>Telefon</label>
+                          <input
+                            type="text"
+                            value={inlineSigForm.phone}
+                            onChange={(e) => setInlineSigForm({ ...inlineSigForm, phone: e.target.value })}
+                            placeholder="07xx xxx xxx"
+                            style={{ padding: '5px 8px', fontSize: '0.8rem' }}
+                          />
+                        </div>
+                      </div>
+                      <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '6px', marginTop: '8px' }}>
+                        <button type="button" className="btn btn-secondary btn-sm" onClick={() => setInlineSigUserId(null)}>
+                          Închide
+                        </button>
+                        <button type="submit" className="btn btn-primary btn-sm">
+                          Salvează Date Semnătură
+                        </button>
+                      </div>
+                    </form>
+                  )}
                 </div>
               )}
             </div>
@@ -1226,18 +1377,18 @@ export default function AdminPanel({
           <div style={{ maxWidth: '750px', margin: '0 auto' }}>
             <h3 style={{ fontSize: '1.2rem', fontWeight: 700, marginBottom: '6px' }}>Excepții de la ștergere</h3>
             <p style={{ fontSize: '0.85rem', color: 'var(--text-secondary)', marginBottom: '24px' }}>
-              Domeniile din această listă sunt <strong>protejate</strong>: când un utilizator șterge un e-mail primit de la aceste domenii, 
-              mesajul este eliminat doar din aplicație, <strong>NU</strong> și din căsuța poștală originală (serverul IMAP). 
-              Pentru orice alt domeniu, e-mailul se va șterge și din căsuța originală de pe server. 
+              Domeniile din această listă sunt <strong>protejate</strong>: când un utilizator șterge un e-mail primit de la aceste domenii,
+              mesajul este eliminat doar din aplicație, <strong>NU</strong> și din căsuța poștală originală (serverul IMAP).
+              Pentru orice alt domeniu, e-mailul se va șterge și din căsuța originală de pe server.
               În ambele cazuri, e-mailul șters <strong>nu va mai reapărea</strong> la apăsarea butonului de sincronizare IMAP.
             </p>
 
             {/* Formular Adaugare Domeniu */}
-            <form onSubmit={handleAddException} style={{ 
-              background: 'var(--bg-secondary)', 
-              padding: '20px', 
-              borderRadius: '10px', 
-              border: '1px solid var(--border-color)', 
+            <form onSubmit={handleAddException} style={{
+              background: 'var(--bg-secondary)',
+              padding: '20px',
+              borderRadius: '10px',
+              border: '1px solid var(--border-color)',
               marginBottom: '24px',
               display: 'flex',
               flexDirection: 'column',
@@ -1275,16 +1426,16 @@ export default function AdminPanel({
             </form>
 
             {/* Tabel Domenii Protejate */}
-            <div style={{ 
-              background: 'var(--bg-secondary)', 
-              borderRadius: '10px', 
+            <div style={{
+              background: 'var(--bg-secondary)',
+              borderRadius: '10px',
               border: '1px solid var(--border-color)',
               overflow: 'hidden'
             }}>
-              <div style={{ 
-                padding: '14px 20px', 
-                borderBottom: '1px solid var(--border-color)', 
-                fontSize: '0.9rem', 
+              <div style={{
+                padding: '14px 20px',
+                borderBottom: '1px solid var(--border-color)',
+                fontSize: '0.9rem',
                 fontWeight: 600,
                 display: 'flex',
                 alignItems: 'center',
@@ -1313,10 +1464,10 @@ export default function AdminPanel({
                     {deleteExceptions.map((exc) => (
                       <tr key={exc.id} style={{ borderBottom: '1px solid var(--border-color)' }}>
                         <td style={{ padding: '12px 20px', fontWeight: 600 }}>
-                          <span style={{ 
-                            background: 'rgba(59, 130, 246, 0.15)', 
-                            color: '#60a5fa', 
-                            padding: '3px 10px', 
+                          <span style={{
+                            background: 'rgba(59, 130, 246, 0.15)',
+                            color: '#60a5fa',
+                            padding: '3px 10px',
                             borderRadius: '4px',
                             fontSize: '0.85rem',
                             fontFamily: 'monospace'
@@ -1331,7 +1482,7 @@ export default function AdminPanel({
                           {exc.created_at ? new Date(exc.created_at).toLocaleDateString('ro-RO', { day: '2-digit', month: 'short', year: 'numeric' }) : '—'}
                         </td>
                         <td style={{ padding: '12px 20px', textAlign: 'center' }}>
-                          <button 
+                          <button
                             className="btn btn-danger"
                             style={{ padding: '4px 10px', fontSize: '0.78rem', display: 'inline-flex', alignItems: 'center', gap: '4px' }}
                             onClick={() => handleDeleteException(exc)}
@@ -1347,11 +1498,11 @@ export default function AdminPanel({
               )}
             </div>
 
-            <div style={{ 
-              marginTop: '20px', 
-              padding: '14px 18px', 
-              background: 'rgba(250, 204, 21, 0.08)', 
-              border: '1px solid rgba(250, 204, 21, 0.3)', 
+            <div style={{
+              marginTop: '20px',
+              padding: '14px 18px',
+              background: 'rgba(250, 204, 21, 0.08)',
+              border: '1px solid rgba(250, 204, 21, 0.3)',
               borderRadius: '8px',
               fontSize: '0.82rem',
               color: '#fcd34d'
@@ -1619,12 +1770,29 @@ export default function AdminPanel({
                   )}
 
                   <div style={{ background: 'rgba(59, 130, 246, 0.08)', padding: '12px 16px', borderRadius: '6px', fontSize: '0.8rem', color: '#93c5fd', border: '1px solid rgba(59, 130, 246, 0.25)' }}>
-                    <strong>Variabile dinamice disponibile:</strong>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '8px' }}>
+                      <strong>Variabile dinamice per utilizator (editabile doar de Admin):</strong>
+                      <button
+                        type="button"
+                        className="btn btn-secondary btn-sm"
+                        onClick={() => {
+                          const tmpl = `Cu deosebită stimă,\n{nume} {prenume}\n{job_title} | {hierarchy}\nTel: {telefon}\nE-mail: {mail}`;
+                          if (selectedSigNodeId === 'global') setGlobalSignature(tmpl);
+                          else setHierarchySignatures(prev => ({ ...prev, [selectedSigNodeId]: tmpl }));
+                        }}
+                      >
+                        Inserează model complet
+                      </button>
+                    </div>
                     <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '4px 12px', marginTop: '6px' }}>
-                      <div><code>{'{name}'}</code> &mdash; Numele expeditorului</div>
+                      <div><code>{'{nume}'}</code> &mdash; Nume (familie)</div>
+                      <div><code>{'{prenume}'}</code> &mdash; Prenume</div>
+                      <div><code>{'{mail}'}</code> &mdash; Mail semnătură</div>
+                      <div><code>{'{telefon}'}</code> &mdash; Telefon utilizator</div>
+                      <div><code>{'{name}'}</code> &mdash; Nume afișat complet</div>
                       <div><code>{'{job_title}'}</code> &mdash; Funcția utilizatorului</div>
-                      <div><code>{'{email}'}</code> &mdash; Adresa de e-mail</div>
                       <div><code>{'{hierarchy}'}</code> &mdash; Denumirea nivelului</div>
+                      <div><code>{'{email}'}</code> &mdash; E-mail cont</div>
                     </div>
                   </div>
 
@@ -1697,6 +1865,51 @@ export default function AdminPanel({
                       onChange={(e) => setUserFormUsername(e.target.value)}
                       placeholder="ex: ipopescu"
                     />
+                  </div>
+                </div>
+
+                {/* Date personale pentru Semnatura - Editabile DOAR de Admin */}
+                <div style={{ background: 'rgba(16, 185, 129, 0.06)', padding: '12px', borderRadius: '8px', border: '1px solid rgba(16, 185, 129, 0.25)' }}>
+                  <div style={{ fontSize: '0.78rem', fontWeight: 700, color: '#86efac', marginBottom: '8px' }}>
+                    Date individuale pentru Semnătură (editabile exclusiv din Administrare):
+                  </div>
+                  <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '10px' }}>
+                    <div className="form-group">
+                      <label className="form-label" style={{ fontSize: '0.75rem' }}>Nume (Familie)</label>
+                      <input
+                        type="text"
+                        value={userFormLastName}
+                        onChange={(e) => setUserFormLastName(e.target.value)}
+                        placeholder="ex: Popescu"
+                      />
+                    </div>
+                    <div className="form-group">
+                      <label className="form-label" style={{ fontSize: '0.75rem' }}>Prenume</label>
+                      <input
+                        type="text"
+                        value={userFormFirstName}
+                        onChange={(e) => setUserFormFirstName(e.target.value)}
+                        placeholder="ex: Ion"
+                      />
+                    </div>
+                    <div className="form-group">
+                      <label className="form-label" style={{ fontSize: '0.75rem' }}>Mail (pt. Semnătură)</label>
+                      <input
+                        type="email"
+                        value={userFormSignatureEmail}
+                        onChange={(e) => setUserFormSignatureEmail(e.target.value)}
+                        placeholder="ion.popescu@pbasig.ro"
+                      />
+                    </div>
+                    <div className="form-group">
+                      <label className="form-label" style={{ fontSize: '0.75rem' }}>Telefon</label>
+                      <input
+                        type="text"
+                        value={userFormPhone}
+                        onChange={(e) => setUserFormPhone(e.target.value)}
+                        placeholder="07xx xxx xxx"
+                      />
+                    </div>
                   </div>
                 </div>
 
@@ -1988,9 +2201,9 @@ export default function AdminPanel({
                   <button type="button" className="btn btn-secondary btn-sm" onClick={handleTest2FACode}>
                     Verifică
                   </button>
-                  <button 
-                    type="button" 
-                    className="btn btn-secondary btn-sm" 
+                  <button
+                    type="button"
+                    className="btn btn-secondary btn-sm"
                     title="Generează codul acum direct din calculator fără telefon"
                     onClick={async () => {
                       try {

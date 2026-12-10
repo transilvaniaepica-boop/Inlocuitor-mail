@@ -8,6 +8,7 @@ import AdminLoginModal from './components/AdminLoginModal.jsx';
 import ComposeModal from './components/ComposeModal.jsx';
 import UserMailSettingsModal from './components/UserMailSettingsModal.jsx';
 import ContactsModal from './components/ContactsModal.jsx';
+import FolderRulesModal from './components/FolderRulesModal.jsx';
 
 export default function App() {
   const [currentUser, setCurrentUser] = useState(null);
@@ -21,6 +22,8 @@ export default function App() {
   const [composeInitialData, setComposeInitialData] = useState(null);
   const [isUserSettingsOpen, setIsUserSettingsOpen] = useState(false);
   const [isContactsOpen, setIsContactsOpen] = useState(false);
+  const [isFolderRulesOpen, setIsFolderRulesOpen] = useState(false);
+  const [folderRulesInitialFolder, setFolderRulesInitialFolder] = useState('');
 
   // Tema Luminoasa / Intunecata
   const [theme, setTheme] = useState(() => localStorage.getItem('app_theme') || 'dark');
@@ -31,6 +34,8 @@ export default function App() {
   const [selectedHierarchyId, setSelectedHierarchyId] = useState('');
   const [selectedFolder, setSelectedFolder] = useState('');
   const [userFolders, setUserFolders] = useState([]);
+  const [folderCounts, setFolderCounts] = useState({});
+  const [folderRules, setFolderRules] = useState([]);
   const [searchTerm, setSearchTerm] = useState('');
   const [hierarchyTree, setHierarchyTree] = useState([]);
   const [flatHierarchy, setFlatHierarchy] = useState([]);
@@ -70,14 +75,17 @@ export default function App() {
   // Reincarcare e-mailuri la schimbarea filtrelor
   useEffect(() => {
     loadEmails();
-  }, [selectedHierarchyId, selectedFolder, searchTerm]);
+  }, [selectedHierarchyId, selectedFolder, searchTerm, isThreaded]);
 
   const checkCurrentUser = async () => {
     try {
       const res = await fetch('/api/auth/me', { credentials: 'include' });
       if (!res.ok) return;
       const data = await res.json();
-      if (data.user) setCurrentUser(data.user);
+      if (data.user) {
+        setCurrentUser(data.user);
+        loadUserFolders();
+      }
       loadEmails();
     } catch (err) {
       console.error(err);
@@ -138,24 +146,77 @@ export default function App() {
       if (res.ok) {
         const data = await res.json();
         setUserFolders(data.folders || []);
+        setFolderCounts(data.counts || {});
+        setFolderRules(data.rules || []);
       }
     } catch (err) {
       console.error(err);
     }
   };
 
-  const handleCreateFolder = async (folderName) => {
+  const handleCreateFolder = async (folderName, color = '#3b82f6') => {
     try {
       const res = await fetch('/api/user/folders', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         credentials: 'include',
-        body: JSON.stringify({ name: folderName })
+        body: JSON.stringify({ name: folderName, color })
       });
-      if (res.ok) {
-        showToast(`Dosarul "${folderName}" a fost creat!`, 'success');
-        loadUserFolders();
-      }
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Eroare la crearea dosarului');
+      showToast(`Dosarul "${folderName}" a fost creat!`, 'success');
+      loadUserFolders();
+    } catch (err) {
+      showToast(err.message, 'error');
+    }
+  };
+
+  const handleMoveEmailToFolder = async (emailId, folderName) => {
+    try {
+      const res = await fetch(`/api/emails/${emailId}/folder`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        body: JSON.stringify({ folder: folderName })
+      });
+      if (!res.ok) throw new Error('Eroare la mutarea e-mailului');
+      const labelMap = { INBOX: 'Primite', SENT: 'Mesaje Trimise', DRAFTS: 'Ciorne', TRASH: 'Mesaje Șterse' };
+      showToast(`E-mailul a fost mutat în dosarul "${labelMap[folderName] || folderName}".`, 'success');
+      loadEmails();
+      loadUserFolders();
+    } catch (err) {
+      showToast(err.message, 'error');
+    }
+  };
+
+  const handleRestoreEmail = async (emailId) => {
+    try {
+      const res = await fetch(`/api/emails/${emailId}/restore`, {
+        method: 'PUT',
+        credentials: 'include'
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Eroare la restaurare');
+      showToast(`E-mailul a fost restaurat în "${data.restored_folder}".`, 'success');
+      loadEmails();
+      loadUserFolders();
+    } catch (err) {
+      showToast(err.message, 'error');
+    }
+  };
+
+  const handleEmptyTrash = async () => {
+    try {
+      const res = await fetch('/api/emails/empty-trash', {
+        method: 'POST',
+        credentials: 'include'
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Eroare la golirea coșului');
+      showToast(`Au fost șterse definitiv ${data.deletedCount} mesaje.`, 'info');
+      setSelectedEmail(null);
+      loadEmails();
+      loadUserFolders();
     } catch (err) {
       showToast(err.message, 'error');
     }
@@ -267,6 +328,7 @@ export default function App() {
         setSelectedEmail(null);
         await loadEmails();
         loadHierarchy();
+        loadUserFolders();
       } else {
         showToast(data.error || 'Serverul IMAP nu a putut fi contactat.', 'error');
       }
@@ -331,18 +393,21 @@ export default function App() {
       const res = await fetch(`/api/emails/${emailId}`, { method: "DELETE", credentials: 'include' });
       if (res.ok) {
         const data = await res.json().catch(() => ({}));
-        if (data.is_protected_domain) {
+        if (data.moved_to_trash) {
+          showToast("E-mailul a fost mutat în Mesaje Șterse.", "info");
+        } else if (data.is_protected_domain) {
           showToast("E-mailul a fost șters din aplicație (domeniu protejat, păstrat pe serverul IMAP).", "info");
         } else if (data.deleted_from_imap) {
-          showToast("E-mailul a fost șters din aplicație și din căsuța originală de mail.", "info");
+          showToast("E-mailul a fost șters definitiv din aplicație și din căsuța originală de mail.", "info");
         } else {
-          showToast("E-mailul a fost șters cu succes.", "info");
+          showToast("E-mailul a fost șters definitiv.", "info");
         }
         setEmails(prev => prev.filter(e => e.id !== emailId));
         if (selectedEmail?.id === emailId) {
           const remaining = emails.filter(e => e.id !== emailId);
           setSelectedEmail(remaining.length > 0 ? remaining[0] : null);
         }
+        loadUserFolders();
       } else {
         const data = await res.json().catch(() => ({}));
         showToast(data.error || 'Eroare la ștergere: ' + res.status, 'error');
@@ -439,6 +504,7 @@ export default function App() {
               }}
               totalEmailsCount={totalEmailsCount}
               userFolders={userFolders}
+              folderCounts={folderCounts}
               selectedFolder={selectedFolder}
               onSelectFolder={(folderName) => {
                 setSelectedHierarchyId('');
@@ -447,6 +513,11 @@ export default function App() {
               onCreateFolder={handleCreateFolder}
               onDeleteFolder={handleDeleteFolder}
               onDropEmailOnNode={handleAssignHierarchy}
+              onDropEmailOnFolder={handleMoveEmailToFolder}
+              onOpenFolderRules={(folderName) => {
+                setFolderRulesInitialFolder(folderName || '');
+                setIsFolderRulesOpen(true);
+              }}
             />
 
             <MailView
@@ -458,7 +529,12 @@ export default function App() {
               searchTerm={searchTerm}
               setSearchTerm={setSearchTerm}
               flatHierarchy={flatHierarchy}
+              userFolders={userFolders}
+              selectedFolder={selectedFolder}
               onAssignHierarchy={handleAssignHierarchy}
+              onMoveEmailToFolder={handleMoveEmailToFolder}
+              onRestoreEmail={handleRestoreEmail}
+              onEmptyTrash={handleEmptyTrash}
               onToggleStar={handleToggleStar}
               onDeleteEmail={handleDeleteEmail}
               onToggleRead={handleToggleRead}
@@ -493,6 +569,17 @@ export default function App() {
         }}
       />
 
+      <FolderRulesModal
+        isOpen={isFolderRulesOpen}
+        onClose={() => setIsFolderRulesOpen(false)}
+        userFolders={userFolders}
+        rules={folderRules}
+        initialFolderName={folderRulesInitialFolder}
+        onReloadFolders={loadUserFolders}
+        onReloadEmails={loadEmails}
+        onShowToast={showToast}
+      />
+
       <ComposeModal
         isOpen={isComposeOpen}
         onClose={() => {
@@ -505,6 +592,7 @@ export default function App() {
         onEmailSent={(msg) => {
           showToast(msg, "success");
           loadEmails();
+          loadUserFolders();
         }}
       />
 
@@ -515,6 +603,8 @@ export default function App() {
         onClose={() => setLoginModalOpen(false)}
         onLoginSuccess={(user) => {
           setCurrentUser(user);
+          loadEmails();
+          loadUserFolders();
           showToast(`Bun venit, ${user.displayName}!`, 'success');
         }}
       />

@@ -4,6 +4,11 @@ const path = require('path');
 const fs = require('fs');
 const crypto = require('crypto');
 const { dbAsync } = require('./db');
+const {
+  extractAddressesFromInput,
+  harvestContactsToAddressBook,
+  resolveFolderByRules
+} = require('./mailHelpers');
 
 const uploadsDir = path.join(process.env.DATA_DIR || path.join(require("os").homedir(), ".inlocuitor_mail_simplificat"), "uploads");
 if (!fs.existsSync(uploadsDir)) {
@@ -161,11 +166,32 @@ async function syncImap(settings, specificUser = null) {
 
           const senderName = envelope.from && envelope.from[0] ? (envelope.from[0].name || envelope.from[0].address) : 'Necunoscut';
           const senderEmail = envelope.from && envelope.from[0] ? envelope.from[0].address : 'unknown@domain.com';
-          const recipient = envelope.to && envelope.to[0] ? envelope.to[0].address : user;
+          const recipient = (envelope.to && envelope.to.length > 0)
+            ? envelope.to.map(t => t.address).filter(Boolean).join(', ')
+            : user;
+          const ccList = (parsed.cc && parsed.cc.value)
+            ? parsed.cc.value.map(c => c.address).filter(Boolean).join(', ')
+            : ((envelope.cc && envelope.cc.length > 0) ? envelope.cc.map(c => c.address).filter(Boolean).join(', ') : '');
           const subject = envelope.subject || '(Fără subiect)';
           const bodyText = parsed.text || '';
           const bodyHtml = parsed.html || '';
           const dateReceived = envelope.date ? new Date(envelope.date).toISOString() : new Date().toISOString();
+
+          // Adaugam automat in Address Book toate adresele (Expeditor, Destinatari, CC)
+          const harvestedAddresses = [
+            ...extractAddressesFromInput(parsed.from || envelope.from),
+            ...extractAddressesFromInput(parsed.to || envelope.to),
+            ...extractAddressesFromInput(parsed.cc || envelope.cc)
+          ];
+          await harvestContactsToAddressBook(harvestedAddresses, userId);
+
+          // Determinam dosarul destinatie conform regulilor automate de filtrare
+          const targetFolder = await resolveFolderByRules({
+            userId,
+            senderEmail,
+            recipient,
+            cc: ccList
+          });
 
           // Parsare si salvare atasamente fizice pe disc
           const attachments = [];
@@ -211,14 +237,16 @@ async function syncImap(settings, specificUser = null) {
 
           await dbAsync.run(`
             INSERT INTO emails 
-              (message_id, uid, folder, sender_name, sender_email, recipient, subject, body_text, body_html, date_received, attachments_json, user_id)
-            VALUES (?, ?, 'INBOX', ?, ?, ?, ?, ?, ?, ?, ?, ?)
+              (message_id, uid, folder, sender_name, sender_email, recipient, cc, subject, body_text, body_html, date_received, attachments_json, user_id)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
           `, [
             messageId,
             msg.uid,
+            targetFolder,
             senderName,
             senderEmail,
             recipient,
+            ccList,
             subject,
             bodyText,
             bodyHtml,

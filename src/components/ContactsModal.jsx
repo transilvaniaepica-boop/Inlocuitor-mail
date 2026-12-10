@@ -1,7 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { 
   Users, UserPlus, Search, Edit2, Trash2, Mail, Phone, Building, 
-  Download, Upload, Star, Check, X, Tag
+  Download, Upload, Star, Check, X, Tag, RefreshCw
 } from 'lucide-react';
 
 export default function ContactsModal({ isOpen, onClose, onSelectContact, onShowToast, currentUser, isAdmin }) {
@@ -10,6 +10,7 @@ export default function ContactsModal({ isOpen, onClose, onSelectContact, onShow
   const [selectedGroup, setSelectedGroup] = useState('ALL');
   const [isEditing, setIsEditing] = useState(false);
   const [editingContact, setEditingContact] = useState(null);
+  const [isHarvesting, setIsHarvesting] = useState(false);
 
   // Campuri formular
   const [name, setName] = useState('');
@@ -22,9 +23,44 @@ export default function ContactsModal({ isOpen, onClose, onSelectContact, onShow
 
   useEffect(() => {
     if (isOpen) {
-      loadContacts();
+      loadAndHarvest();
     }
   }, [isOpen]);
+
+  const loadAndHarvest = async () => {
+    await loadContacts();
+    if (currentUser) {
+      try {
+        const res = await fetch('/api/contacts/harvest', { method: 'POST', credentials: 'include' });
+        if (res.ok) {
+          const data = await res.json();
+          if (data.addedCount > 0) {
+            await loadContacts();
+          }
+        }
+      } catch (_) {}
+    }
+  };
+
+  const handleManualHarvest = async () => {
+    setIsHarvesting(true);
+    try {
+      const res = await fetch('/api/contacts/harvest', { method: 'POST', credentials: 'include' });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Eroare la scanare');
+      await loadContacts();
+      onShowToast(
+        data.addedCount > 0
+          ? `Au fost extrase și adăugate ${data.addedCount} adrese noi din e-mailuri!`
+          : 'Toate adresele din e-mailuri sunt deja în Address Book.',
+        'success'
+      );
+    } catch (err) {
+      onShowToast(err.message, 'error');
+    } finally {
+      setIsHarvesting(false);
+    }
+  };
 
   const loadContacts = async () => {
     try {
@@ -137,9 +173,9 @@ export default function ContactsModal({ isOpen, onClose, onSelectContact, onShow
               <Users size={18} />
             </div>
             <div>
-              <h2 style={{ fontSize: '1.15rem', margin: 0, fontWeight: 700 }}>Agendă de Contacte</h2>
+              <h2 style={{ fontSize: '1.15rem', margin: 0, fontWeight: 700 }}>Address Book (Agendă Adrese E-mail)</h2>
               <span style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}>
-                Gestionare adrese personale și agendă globală a companiei
+                Toate adresele dvs. de e-mail ({contacts.length}) &mdash; colectate automat din mesaje primite/CC, personale și globale
               </span>
             </div>
           </div>
@@ -259,12 +295,26 @@ export default function ContactsModal({ isOpen, onClose, onSelectContact, onShow
                   </div>
                 </div>
 
-                <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                  {currentUser && (
+                    <button
+                      type="button"
+                      className="btn btn-secondary btn-sm"
+                      onClick={handleManualHarvest}
+                      disabled={isHarvesting}
+                      title="Extrage în Address Book toate adresele (From, To, CC) din mesajele existente"
+                      style={{ display: 'flex', alignItems: 'center', gap: '5px' }}
+                    >
+                      <RefreshCw size={14} className={isHarvesting ? 'animate-spin' : ''} />
+                      <span>{isHarvesting ? 'Se scanează...' : 'Preia din Mailuri'}</span>
+                    </button>
+                  )}
+
                   <a
                     href="/api/contacts/export/csv"
                     className="btn btn-secondary btn-sm"
                     download
-                    title="Exportă agenda ca fișier CSV"
+                    title="Exportă Address Book ca fișier CSV"
                     style={{ textDecoration: 'none', display: 'flex', alignItems: 'center', gap: '5px' }}
                   >
                     <Download size={14} />
@@ -344,6 +394,10 @@ export default function ContactsModal({ isOpen, onClose, onSelectContact, onShow
                               {c.is_global ? (
                                 <span style={{ background: 'rgba(16, 185, 129, 0.15)', color: '#86efac', border: '1px solid #10b981', padding: '2px 6px', borderRadius: '4px', fontSize: '0.72rem' }}>
                                   Global
+                                </span>
+                              ) : c.source === 'auto' ? (
+                                <span style={{ background: 'rgba(168, 85, 247, 0.15)', color: '#d8b4fe', border: '1px solid rgba(168, 85, 247, 0.4)', padding: '2px 6px', borderRadius: '4px', fontSize: '0.72rem' }}>
+                                  Auto din mail
                                 </span>
                               ) : (
                                 <span style={{ color: 'var(--text-muted)', fontSize: '0.72rem' }}>Personal</span>
