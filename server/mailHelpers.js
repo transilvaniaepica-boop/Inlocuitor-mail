@@ -122,7 +122,7 @@ async function harvestContactsToAddressBook(addresses, userId) {
 /**
  * Evalueaza regulile de dosare ale utilizatorului pentru un mesaj si returneaza numele dosarului destinatie
  */
-async function resolveFolderByRules({ userId, senderEmail = '', recipient = '', cc = '' }) {
+async function resolveFolderByRules({ userId, senderEmail = '', recipient = '', cc = '', subject = '' }) {
   if (!userId) return 'INBOX';
 
   try {
@@ -135,6 +135,7 @@ async function resolveFolderByRules({ userId, senderEmail = '', recipient = '', 
     const sLow = String(senderEmail || '').toLowerCase();
     const rLow = String(recipient || '').toLowerCase();
     const cLow = String(cc || '').toLowerCase();
+    const subjLow = String(subject || '').toLowerCase();
 
     for (const rule of rules) {
       const pattern = String(rule.match_pattern || '').trim().toLowerCase();
@@ -147,8 +148,10 @@ async function resolveFolderByRules({ userId, senderEmail = '', recipient = '', 
         matched = sLow.includes(pattern);
       } else if (field === 'recipient') {
         matched = rLow.includes(pattern) || cLow.includes(pattern);
+      } else if (field === 'subject') {
+        matched = subjLow.includes(pattern);
       } else {
-        matched = sLow.includes(pattern) || rLow.includes(pattern) || cLow.includes(pattern);
+        matched = sLow.includes(pattern) || rLow.includes(pattern) || cLow.includes(pattern) || subjLow.includes(pattern);
       }
 
       if (matched && rule.folder_name) {
@@ -171,7 +174,7 @@ async function applyFolderRulesToExistingEmails(userId) {
   if (!rules || rules.length === 0) return 0;
 
   const emails = await dbAsync.all(
-    `SELECT id, folder, sender_email, recipient, cc FROM emails WHERE user_id = ? AND (folder IS NULL OR folder NOT IN ('TRASH', 'DRAFTS'))`,
+    `SELECT id, folder, sender_email, recipient, cc, subject FROM emails WHERE user_id = ? AND (folder IS NULL OR folder NOT IN ('TRASH', 'DRAFTS', 'SPAM'))`,
     [userId]
   );
 
@@ -181,7 +184,8 @@ async function applyFolderRulesToExistingEmails(userId) {
       userId,
       senderEmail: em.sender_email,
       recipient: em.recipient,
-      cc: em.cc
+      cc: em.cc,
+      subject: em.subject
     });
     if (targetFolder !== 'INBOX' && em.folder !== targetFolder) {
       await dbAsync.run('UPDATE emails SET folder = ? WHERE id = ?', [targetFolder, em.id]);

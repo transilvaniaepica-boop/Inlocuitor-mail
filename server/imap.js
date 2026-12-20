@@ -9,6 +9,7 @@ const {
   harvestContactsToAddressBook,
   resolveFolderByRules
 } = require('./mailHelpers');
+const { sendEmailWithLinks } = require('./smtp');
 
 const uploadsDir = path.join(process.env.DATA_DIR || path.join(require("os").homedir(), ".inlocuitor_mail_simplificat"), "uploads");
 if (!fs.existsSync(uploadsDir)) {
@@ -190,7 +191,8 @@ async function syncImap(settings, specificUser = null) {
             userId,
             senderEmail,
             recipient,
-            cc: ccList
+            cc: ccList,
+            subject
           });
 
           // Parsare si salvare atasamente fizice pe disc
@@ -254,6 +256,72 @@ async function syncImap(settings, specificUser = null) {
             JSON.stringify(attachments),
             userId
           ]);
+
+          // Procesare Out of Office (Raspuns Automat & Redirecționare Automată)
+          if (specificUser && specificUser.ooo_enabled && targetFolder !== 'SPAM' && targetFolder !== 'TRASH') {
+            try {
+              const todayStr = new Date().toISOString().slice(0, 10);
+              const startOk = !specificUser.ooo_start_date || todayStr >= specificUser.ooo_start_date;
+              const endOk = !specificUser.ooo_end_date || todayStr <= specificUser.ooo_end_date;
+
+              const cleanSender = String(senderEmail || '').toLowerCase();
+              const isAutomatedSender = !cleanSender ||
+                cleanSender.includes('noreply') ||
+                cleanSender.includes('no-reply') ||
+                cleanSender.includes('mailer-daemon') ||
+                cleanSender.includes('postmaster') ||
+                cleanSender === String(specificUser.email || '').toLowerCase() ||
+                cleanSender === String(specificUser.imap_user || '').toLowerCase();
+
+              if (startOk && endOk && !isAutomatedSender) {
+                const globalMailSettings = await dbAsync.get('SELECT * FROM imap_settings WHERE id = 1') || {};
+
+                // 1. Raspuns automat (maxim o data la 24h per expeditor)
+                if (specificUser.ooo_message && specificUser.ooo_message.trim() !== '') {
+                  const recentReply = await dbAsync.get(
+                    `SELECT id FROM ooo_replies_sent 
+                     WHERE user_id = ? AND LOWER(recipient_email) = ? 
+                     AND sent_at >= datetime('now', '-1 day')`,
+                    [specificUser.id, cleanSender]
+                  );
+
+                  if (!recentReply) {
+                    const replySubject = specificUser.ooo_subject && specificUser.ooo_subject.trim()
+                      ? `${specificUser.ooo_subject.trim()} (Re: ${subject})`
+                      : `Răspuns automat: ${subject}`;
+
+                    await sendEmailWithLinks({
+                      settings: globalMailSettings,
+                      user: specificUser,
+                      to: senderEmail,
+                      subject: replySubject,
+                      bodyText: specificUser.ooo_message
+                    });
+
+                    await dbAsync.run(
+                      'INSERT INTO ooo_replies_sent (user_id, recipient_email) VALUES (?, ?)',
+                      [specificUser.id, cleanSender]
+                    );
+                  }
+                }
+
+                // 2. Redirecționare automată (Auto-Forward)
+                if (specificUser.ooo_forward_to && specificUser.ooo_forward_to.trim() !== '') {
+                  const fwdText = `---------- Mesaj redirecționat automat (Out of Office) ----------\nDe la: ${senderName} <${senderEmail}>\nSubiect: ${subject}\nData: ${dateReceived}\n\n${bodyText}`;
+                  await sendEmailWithLinks({
+                    settings: globalMailSettings,
+                    user: specificUser,
+                    to: specificUser.ooo_forward_to.trim(),
+                    subject: `Fwd (Out of Office): ${subject}`,
+                    bodyText: fwdText,
+                    bodyHtml: bodyHtml ? `<p><em>Redirecționat automat (Out of Office) de la ${senderName} &lt;${senderEmail}&gt;:</em></p><hr>${bodyHtml}` : undefined
+                  });
+                }
+              }
+            } catch (oooErr) {
+              console.warn('[OOO Automation Error]:', oooErr.message);
+            }
+          }
 
           newCount++;
         } catch (msgErr) {

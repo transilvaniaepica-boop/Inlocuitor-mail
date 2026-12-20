@@ -237,6 +237,53 @@ app.post('/api/auth/verify-2fa', async (req, res) => {
   }
 });
 
+// Resetare parola cu Google 2FA (pentru orice utilizator cu 2FA configurat)
+app.post('/api/auth/reset-password-2fa', async (req, res) => {
+  try {
+    const { username, token, newPassword } = req.body;
+    if (!username || !token || !newPassword) {
+      return res.status(400).json({ error: 'Numele de utilizator, codul 2FA și noua parolă sunt obligatorii.' });
+    }
+    if (newPassword.length < 4) {
+      return res.status(400).json({ error: 'Noua parolă trebuie să aibă minim 4 caractere.' });
+    }
+
+    const user = await dbAsync.get('SELECT * FROM users WHERE LOWER(username) = LOWER(?)', [username.trim()]);
+    if (!user) {
+      return res.status(404).json({ error: 'Utilizatorul nu a fost găsit.' });
+    }
+    if (!user.two_factor_enabled || !user.two_factor_secret) {
+      return res.status(400).json({ error: 'Acest cont nu are activat Google 2FA. Activați 2FA din setări sau contactați administratorul.' });
+    }
+
+    const cleanToken = token.toString().replace(/\D/g, '');
+    if (cleanToken.length !== 6) {
+      return res.status(400).json({ error: 'Codul 2FA trebuie să conțină exact 6 cifre.' });
+    }
+
+    const isValid = verifyTOTP(cleanToken, user.two_factor_secret, 4);
+    if (!isValid) {
+      return res.status(401).json({ error: 'Codul 2FA din Google Authenticator este incorect sau a expirat.' });
+    }
+
+    const newHash = bcrypt.hashSync(newPassword, 10);
+    await dbAsync.run(
+      'UPDATE users SET password_hash = ?, failed_login_attempts = 0, locked_until = NULL WHERE id = ?',
+      [newHash, user.id]
+    );
+
+    await dbAsync.run('INSERT INTO system_logs (level, message, source) VALUES (?, ?, ?)', [
+      'INFO',
+      `Utilizatorul "${user.username}" și-a resetat parola folosind verificarea 2FA.`,
+      'PASSWORD_RESET_2FA'
+    ]);
+
+    res.json({ success: true, message: 'Parola a fost resetată cu succes! Vă puteți autentifica acum cu noua parolă.' });
+  } catch (err) {
+    res.status(500).json({ error: 'Eroare la resetarea parolei: ' + err.message });
+  }
+});
+
 // Informatii utilizator curent
 
 // Generator cod 2FA direct in browser (fara telefon, pentru testare si utilizare din browser)
@@ -940,7 +987,7 @@ app.post('/api/settings/imap', requireAdmin, async (req, res) => {
 // USER MAIL SETTINGS - fiecare utilizator isi poate configura propria casuta
 // ========================================================
 
-// GET setarile de mail ale utilizatorului curent
+// GET setarile de mail & Out of Office ale utilizatorului curent
 app.get('/api/user/mail-settings', async (req, res) => {
   try {
     if (!req.session.userId) return res.status(401).json({ error: 'Neautentificat' });
@@ -948,7 +995,10 @@ app.get('/api/user/mail-settings', async (req, res) => {
       `SELECT imap_host, imap_port, imap_tls, imap_user,
               (CASE WHEN imap_pass IS NOT NULL AND imap_pass != '' THEN 1 ELSE 0 END) as has_imap_pass,
               smtp_host, smtp_port, smtp_secure, smtp_user,
-              (CASE WHEN smtp_pass IS NOT NULL AND smtp_pass != '' THEN 1 ELSE 0 END) as has_smtp_pass
+              (CASE WHEN smtp_pass IS NOT NULL AND smtp_pass != '' THEN 1 ELSE 0 END) as has_smtp_pass,
+              two_factor_enabled,
+              (CASE WHEN two_factor_secret IS NOT NULL AND two_factor_secret != '' THEN 1 ELSE 0 END) as has_2fa_secret,
+              ooo_enabled, ooo_subject, ooo_message, ooo_forward_to, ooo_start_date, ooo_end_date
        FROM users WHERE id = ?`,
       [req.session.userId]
     );
@@ -959,11 +1009,15 @@ app.get('/api/user/mail-settings', async (req, res) => {
   }
 });
 
-// POST salveaza setarile de mail ale utilizatorului curent
+// POST salveaza setarile de mail & Out of Office ale utilizatorului curent
 app.post('/api/user/mail-settings', async (req, res) => {
   try {
     if (!req.session.userId) return res.status(401).json({ error: 'Neautentificat' });
-    const { imap_host, imap_port, imap_tls, imap_user, imap_pass, smtp_host, smtp_port, smtp_secure, smtp_user, smtp_pass } = req.body;
+    const {
+      imap_host, imap_port, imap_tls, imap_user, imap_pass,
+      smtp_host, smtp_port, smtp_secure, smtp_user, smtp_pass,
+      ooo_enabled, ooo_subject, ooo_message, ooo_forward_to, ooo_start_date, ooo_end_date
+    } = req.body;
 
     let query = `UPDATE users SET
       imap_host = ?, imap_port = ?, imap_tls = ?, imap_user = ?,
@@ -979,6 +1033,18 @@ app.post('/api/user/mail-settings', async (req, res) => {
       smtp_user ? smtp_user.trim() : null
     ];
 
+    if (ooo_enabled !== undefined) {
+      query += ', ooo_enabled = ?, ooo_subject = ?, ooo_message = ?, ooo_forward_to = ?, ooo_start_date = ?, ooo_end_date = ?';
+      params.push(
+        ooo_enabled ? 1 : 0,
+        ooo_subject !== undefined ? ooo_subject : 'Răspuns automat: Absent de la birou (Out of Office)',
+        ooo_message !== undefined ? ooo_message : '',
+        ooo_forward_to !== undefined ? ooo_forward_to.trim() : '',
+        ooo_start_date || '',
+        ooo_end_date || ''
+      );
+    }
+
     if (imap_pass && imap_pass.trim()) {
       query += ', imap_pass = ?';
       params.push(imap_pass.trim());
@@ -993,6 +1059,83 @@ app.post('/api/user/mail-settings', async (req, res) => {
 
     await dbAsync.run(query, params);
     res.json({ success: true, message: 'Setarile au fost salvate cu succes.' });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// Self-service 2FA Setup pentru orice utilizator autentificat
+app.post('/api/user/setup-2fa', requireUser, async (req, res) => {
+  try {
+    const user = await dbAsync.get('SELECT username FROM users WHERE id = ?', [req.session.userId]);
+    if (!user) return res.status(404).json({ error: 'Utilizatorul nu a fost găsit.' });
+
+    const secret = generateSecret();
+    const otpAuthUrl = getOtpAuthUrl(user.username, secret, 'Înlocuitor Mail');
+    const qrCodeDataUrl = await generateQRCodeDataUrl(otpAuthUrl);
+
+    await dbAsync.run('UPDATE users SET two_factor_secret = ? WHERE id = ?', [secret, req.session.userId]);
+    res.json({ success: true, secret, otpAuthUrl, qrCode: qrCodeDataUrl, username: user.username });
+  } catch (err) {
+    res.status(500).json({ error: 'Eroare la generare 2FA: ' + err.message });
+  }
+});
+
+app.post('/api/user/toggle-2fa', requireUser, async (req, res) => {
+  try {
+    const { enabled, token } = req.body;
+    const user = await dbAsync.get('SELECT two_factor_secret FROM users WHERE id = ?', [req.session.userId]);
+    if (!user) return res.status(404).json({ error: 'Utilizatorul nu a fost găsit.' });
+
+    if (enabled) {
+      if (!user.two_factor_secret) {
+        return res.status(400).json({ error: 'Generați mai întâi codul QR Google Authenticator.' });
+      }
+      if (token) {
+        const clean = token.toString().replace(/\D/g, '');
+        if (!verifyTOTP(clean, user.two_factor_secret, 4)) {
+          return res.status(400).json({ error: 'Codul de verificare 2FA este incorect.' });
+        }
+      }
+    }
+
+    await dbAsync.run('UPDATE users SET two_factor_enabled = ? WHERE id = ?', [enabled ? 1 : 0, req.session.userId]);
+    res.json({ success: true, enabled: Boolean(enabled) });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// Schimbare parola utilizator autentificat (cu parola curenta SAU cod 2FA)
+app.post('/api/user/change-password', requireUser, async (req, res) => {
+  try {
+    const { currentPassword, twoFactorToken, newPassword } = req.body;
+    if (!newPassword || newPassword.length < 4) {
+      return res.status(400).json({ error: 'Noua parolă trebuie să aibă minim 4 caractere.' });
+    }
+
+    const user = await dbAsync.get('SELECT * FROM users WHERE id = ?', [req.session.userId]);
+    if (!user) return res.status(404).json({ error: 'Utilizatorul nu a fost găsit.' });
+
+    let authorized = false;
+    if (twoFactorToken && user.two_factor_enabled && user.two_factor_secret) {
+      const clean = twoFactorToken.toString().replace(/\D/g, '');
+      authorized = verifyTOTP(clean, user.two_factor_secret, 4);
+      if (!authorized) {
+        return res.status(401).json({ error: 'Codul 2FA este incorect sau a expirat.' });
+      }
+    } else if (currentPassword) {
+      authorized = bcrypt.compareSync(currentPassword, user.password_hash);
+      if (!authorized) {
+        return res.status(401).json({ error: 'Parola actuală este incorectă.' });
+      }
+    } else {
+      return res.status(400).json({ error: 'Introduceți parola actuală sau codul 2FA.' });
+    }
+
+    const newHash = bcrypt.hashSync(newPassword, 10);
+    await dbAsync.run('UPDATE users SET password_hash = ? WHERE id = ?', [newHash, user.id]);
+    res.json({ success: true, message: 'Parola a fost schimbată cu succes!' });
   } catch (err) {
     res.status(500).json({ error: err.message });
   }
@@ -1508,8 +1651,8 @@ app.get('/api/emails', async (req, res) => {
       query += ' AND e.folder = ?';
       params.push(folder.trim());
     } else {
-      // Cand nu suntem explicit in TRASH sau DRAFTS, le excludem din vizualizarile principale
-      query += " AND (e.folder IS NULL OR e.folder NOT IN ('TRASH', 'DRAFTS'))";
+      // Cand nu suntem explicit in TRASH, DRAFTS sau SPAM, le excludem din vizualizarile principale
+      query += " AND (e.folder IS NULL OR e.folder NOT IN ('TRASH', 'DRAFTS', 'SPAM'))";
     }
 
     if (hierarchy_id !== undefined && hierarchy_id !== '') {
@@ -1899,9 +2042,19 @@ app.post('/api/contacts', async (req, res) => {
     // Doar adminul poate bifa is_global = 1
     const globalFlag = (is_global && isAdmin) ? 1 : 0;
 
+    // Verificam sa nu duplicam adresa in Address Book-ul utilizatorului
+    const cleanEmail = email.trim().toLowerCase();
+    const existingContact = userId
+      ? await dbAsync.get('SELECT id FROM contacts WHERE LOWER(email) = ? AND (user_id = ? OR is_global = 1)', [cleanEmail, userId])
+      : await dbAsync.get('SELECT id FROM contacts WHERE LOWER(email) = ? AND is_global = 1', [cleanEmail]);
+
+    if (existingContact) {
+      return res.json({ success: true, id: existingContact.id, alreadyExists: true });
+    }
+
     const result = await dbAsync.run(`
-      INSERT INTO contacts (name, email, phone, company, notes, group_name, is_global, user_id)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+      INSERT INTO contacts (name, email, phone, company, notes, group_name, is_global, source, user_id)
+      VALUES (?, ?, ?, ?, ?, ?, ?, 'manual', ?)
     `, [
       name.trim(),
       email.trim(),
@@ -2170,11 +2323,11 @@ app.get('/api/user/folders', async (req, res) => {
        GROUP BY COALESCE(folder, 'INBOX')`,
       [req.session.userId]
     );
-    const counts = { INBOX: 0, SENT: 0, DRAFTS: 0, TRASH: 0, custom: {} };
+    const counts = { INBOX: 0, SENT: 0, DRAFTS: 0, TRASH: 0, SPAM: 0, custom: {} };
     for (const row of countRows) {
       const fn = row.folder_name || 'INBOX';
       const cnt = Number(row.cnt) || 0;
-      if (fn === 'INBOX' || fn === 'SENT' || fn === 'DRAFTS' || fn === 'TRASH') {
+      if (fn === 'INBOX' || fn === 'SENT' || fn === 'DRAFTS' || fn === 'TRASH' || fn === 'SPAM') {
         counts[fn] = cnt;
       } else {
         counts.custom[fn] = cnt;
@@ -2194,7 +2347,7 @@ app.post('/api/user/folders', async (req, res) => {
     if (!name || !name.trim()) return res.status(400).json({ error: 'Numele dosarului este obligatoriu.' });
 
     const cleanName = name.trim();
-    const reserved = ['INBOX', 'SENT', 'DRAFTS', 'TRASH'];
+    const reserved = ['INBOX', 'SENT', 'DRAFTS', 'TRASH', 'SPAM'];
     if (reserved.includes(cleanName.toUpperCase())) {
       return res.status(400).json({ error: 'Acest nume este rezervat unui dosar de sistem.' });
     }

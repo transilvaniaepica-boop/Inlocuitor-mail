@@ -2,10 +2,13 @@ import React, { useState } from 'react';
 import { X, ShieldAlert, KeyRound, Smartphone, Lock, Laptop, Sparkles, RefreshCw } from 'lucide-react';
 
 export default function LoginModal({ isOpen, onClose, onLoginSuccess }) {
-  const [step, setStep] = useState(1); // 1 = user/pass, 2 = 2fa
+  const [step, setStep] = useState(1); // 1 = user/pass, 2 = 2fa, 'reset' = reset password with 2fa
   const [username, setUsername] = useState('operator');
   const [password, setPassword] = useState('operator123');
   const [twoFactorCode, setTwoFactorCode] = useState('');
+  const [resetNewPass, setResetNewPass] = useState('');
+  const [resetConfirmPass, setResetConfirmPass] = useState('');
+  const [resetSuccessMsg, setResetSuccessMsg] = useState('');
   const [error, setError] = useState('');
   const [isLoading, setIsLoading] = useState(false);
   const [browserCodeInfo, setBrowserCodeInfo] = useState(null);
@@ -87,21 +90,137 @@ export default function LoginModal({ isOpen, onClose, onLoginSuccess }) {
     }
   };
 
+  const handleResetPassword2FA = async (e) => {
+    e.preventDefault();
+    setError('');
+    setResetSuccessMsg('');
+    if (resetNewPass.length < 4) {
+      setError('Noua parolă trebuie să aibă minim 4 caractere.');
+      return;
+    }
+    if (resetNewPass !== resetConfirmPass) {
+      setError('Parolele introduse nu coincid.');
+      return;
+    }
+
+    setIsLoading(true);
+    try {
+      const res = await fetch('/api/auth/reset-password-2fa', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          username: username.trim(),
+          token: twoFactorCode.trim(),
+          newPassword: resetNewPass
+        })
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Eroare la resetarea parolei');
+
+      setResetSuccessMsg(data.message);
+      setPassword(resetNewPass);
+      setTwoFactorCode('');
+      setResetNewPass('');
+      setResetConfirmPass('');
+      setStep(1);
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setIsLoading(false);
+    }
+  };
+
   return (
     <div className="modal-overlay">
       <div className="modal-content">
         <div className="modal-header">
           <h3>
-            {step === 1 ? 'Autentificare Utilizator' : 'Verificare 2FA Google (Cu sau Fără Telefon)'}
+            {step === 1
+              ? 'Autentificare Utilizator'
+              : (step === 'reset' ? 'Resetare Parolă cu Google 2FA' : 'Verificare 2FA Google (Cu sau Fără Telefon)')}
           </h3>
           <button onClick={onClose} style={{ background: 'transparent', color: 'var(--text-muted)' }}>
             <X size={20} />
           </button>
         </div>
 
-        {step === 1 ? (
+        {step === 'reset' ? (
+          <form onSubmit={handleResetPassword2FA}>
+            <div className="modal-body">
+              <p style={{ fontSize: '0.825rem', color: 'var(--text-secondary)', margin: 0 }}>
+                Introduceți numele dvs. de utilizator, codul de 6 cifre din Google Authenticator și noua parolă dorită.
+              </p>
+
+              {error && (
+                <div style={{ background: 'rgba(239, 68, 68, 0.2)', border: '1px solid #ef4444', color: '#fca5a5', padding: '10px', borderRadius: '6px', fontSize: '0.85rem' }}>
+                  {error}
+                </div>
+              )}
+
+              <div className="form-group">
+                <label className="form-label">Nume utilizator</label>
+                <input
+                  type="text"
+                  required
+                  value={username}
+                  onChange={(e) => setUsername(e.target.value)}
+                  placeholder="ex: ipopescu"
+                />
+              </div>
+
+              <div className="form-group">
+                <label className="form-label">Cod Google Authenticator (6 cifre)</label>
+                <input
+                  type="text"
+                  required
+                  maxLength={6}
+                  value={twoFactorCode}
+                  onChange={(e) => setTwoFactorCode(e.target.value.replace(/[^0-9]/g, ''))}
+                  placeholder="000000"
+                  style={{ letterSpacing: '0.25em', fontSize: '1.15rem', textAlign: 'center' }}
+                />
+              </div>
+
+              <div className="form-group">
+                <label className="form-label">Parolă Nouă (min. 4 caractere)</label>
+                <input
+                  type="password"
+                  required
+                  value={resetNewPass}
+                  onChange={(e) => setResetNewPass(e.target.value)}
+                  placeholder="Introduceți noua parolă..."
+                />
+              </div>
+
+              <div className="form-group">
+                <label className="form-label">Confirmă Parola Nouă</label>
+                <input
+                  type="password"
+                  required
+                  value={resetConfirmPass}
+                  onChange={(e) => setResetConfirmPass(e.target.value)}
+                  placeholder="Repetați noua parolă..."
+                />
+              </div>
+            </div>
+
+            <div className="modal-footer">
+              <button type="button" className="btn btn-secondary" onClick={() => { setError(''); setStep(1); }}>
+                Înapoi la Autentificare
+              </button>
+              <button type="submit" className="btn btn-primary" disabled={isLoading || twoFactorCode.length !== 6}>
+                {isLoading ? 'Se resetează...' : 'Resetează Parola'}
+              </button>
+            </div>
+          </form>
+        ) : step === 1 ? (
           <form onSubmit={handleStep1}>
             <div className="modal-body">
+              {resetSuccessMsg && (
+                <div style={{ background: 'rgba(16, 185, 129, 0.2)', border: '1px solid #10b981', color: '#86efac', padding: '10px', borderRadius: '6px', fontSize: '0.85rem' }}>
+                  {resetSuccessMsg}
+                </div>
+              )}
               {error && (
                 <div style={{ background: 'rgba(239, 68, 68, 0.2)', border: '1px solid #ef4444', color: '#fca5a5', padding: '10px', borderRadius: '6px', fontSize: '0.85rem' }}>
                   {error}
@@ -120,7 +239,16 @@ export default function LoginModal({ isOpen, onClose, onLoginSuccess }) {
               </div>
 
               <div className="form-group">
-                <label className="form-label">Parolă</label>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                  <label className="form-label">Parolă</label>
+                  <button
+                    type="button"
+                    onClick={() => { setError(''); setResetSuccessMsg(''); setTwoFactorCode(''); setStep('reset'); }}
+                    style={{ background: 'none', border: 'none', color: '#60a5fa', fontSize: '0.76rem', cursor: 'pointer', padding: 0 }}
+                  >
+                    Ai uitat parola? Resetează cu 2FA
+                  </button>
+                </div>
                 <input
                   type="password"
                   required

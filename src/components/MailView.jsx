@@ -1,9 +1,10 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import {
   Search, Star, Tag, Paperclip, Calendar, User,
   Trash2, ChevronLeft, ChevronRight, Reply, Forward,
   Download, Mail, CheckCircle2, AlertCircle, PlusCircle, ExternalLink, Link2, Eye, EyeOff,
-  UserCheck, UserX, FileDown, MessageSquare, Folder, RotateCcw, FileEdit
+  UserCheck, UserX, FileDown, MessageSquare, Folder, RotateCcw, FileEdit,
+  ShieldAlert, UserPlus, Copy
 } from 'lucide-react';
 
 export default function MailView({
@@ -27,9 +28,31 @@ export default function MailView({
   onToggleRead,
   onToggleClaim,
   onDragStartEmail,
+  onAddContactFromSender,
   isThreaded = false,
   onToggleThreaded
 }) {
+  const [filterType, setFilterType] = useState('all'); // 'all' | 'unread' | 'starred'
+  const [senderContextMenu, setSenderContextMenu] = useState(null); // { x, y, name, email }
+
+  useEffect(() => {
+    if (!senderContextMenu) return;
+    const handleClose = () => setSenderContextMenu(null);
+    window.addEventListener('click', handleClose);
+    return () => window.removeEventListener('click', handleClose);
+  }, [senderContextMenu]);
+
+  const handleSenderContextMenu = (e, emailObj) => {
+    if (!emailObj || !emailObj.sender_email) return;
+    e.preventDefault();
+    e.stopPropagation();
+    setSenderContextMenu({
+      x: Math.min(e.clientX, window.innerWidth - 240),
+      y: Math.min(e.clientY, window.innerHeight - 150),
+      name: emailObj.sender_name || emailObj.sender_email,
+      email: emailObj.sender_email
+    });
+  };
   if (!currentUser) {
     return (
       <div className="mail-view-container" style={{ display: "flex", alignItems: "center", justifyContent: "center", height: "100%", width: "100%" }}>
@@ -72,8 +95,6 @@ export default function MailView({
       </div>
     );
   }
-
-  const [filterType, setFilterType] = useState('all'); // 'all' | 'unread' | 'starred'
 
   // Indexul emailului curent pentru navigare Urmatorul / Anteriorul
   const currentIndex = selectedEmail
@@ -250,7 +271,13 @@ export default function MailView({
                 style={{ cursor: 'grab' }}
               >
                 <div className="mail-card-header">
-                  <span className="mail-sender">{email.sender_name || email.sender_email}</span>
+                  <span
+                    className="mail-sender"
+                    onContextMenu={(e) => handleSenderContextMenu(e, email)}
+                    title="Click dreapta pentru a adăuga expeditorul în Agendă"
+                  >
+                    {email.sender_name || email.sender_email}
+                  </span>
                   <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
                     <span
                       onClick={(e) => {
@@ -426,6 +453,18 @@ export default function MailView({
                   <span>Răspunde</span>
                 </button>
 
+                {onMoveEmailToFolder && (
+                  <button
+                    className="btn btn-secondary"
+                    onClick={() => onMoveEmailToFolder(selectedEmail.id, selectedEmail.folder === 'SPAM' ? 'INBOX' : 'SPAM')}
+                    title={selectedEmail.folder === 'SPAM' ? 'Mută din Spam în Primite' : 'Marchează ca Spam'}
+                    style={{ padding: '6px 10px', fontSize: '0.8rem', color: selectedEmail.folder === 'SPAM' ? '#34d399' : '#fb923c', display: 'flex', alignItems: 'center', gap: '5px' }}
+                  >
+                    <ShieldAlert size={15} />
+                    <span>{selectedEmail.folder === 'SPAM' ? 'Nu e Spam' : 'Spam'}</span>
+                  </button>
+                )}
+
                 <button
                   className="btn btn-secondary"
                   onClick={() => {
@@ -506,6 +545,18 @@ export default function MailView({
                   <Star size={15} fill={selectedEmail.is_flagged ? '#f59e0b' : 'none'} />
                 </button>
 
+                {onMoveEmailToFolder && (
+                  <button
+                    className="btn btn-secondary"
+                    onClick={() => onMoveEmailToFolder(selectedEmail.id, selectedEmail.folder === 'SPAM' ? 'INBOX' : 'SPAM')}
+                    title={selectedEmail.folder === 'SPAM' ? 'Mută din Spam în Primite' : 'Marchează ca Spam'}
+                    style={{ padding: '6px 10px', fontSize: '0.8rem', color: selectedEmail.folder === 'SPAM' ? '#34d399' : '#fb923c', display: 'flex', alignItems: 'center', gap: '5px' }}
+                  >
+                    <ShieldAlert size={15} />
+                    <span>{selectedEmail.folder === 'SPAM' ? 'Nu e Spam' : 'Spam'}</span>
+                  </button>
+                )}
+
                 <button
                   className="btn btn-secondary"
                   onClick={() => {
@@ -547,6 +598,7 @@ export default function MailView({
                         <option value="INBOX">Primite (Inbox)</option>
                         <option value="SENT">Mesaje Trimise</option>
                         <option value="DRAFTS">Ciorne</option>
+                        <option value="SPAM">Spam</option>
                         <option value="TRASH">Mesaje Șterse</option>
                         {userFolders.map(f => (
                           <option key={f.id} value={f.name}>{f.name}</option>
@@ -575,7 +627,12 @@ export default function MailView({
               </div>
 
               <div className="reader-meta-row" style={{ marginTop: '14px', display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-                <div className="reader-sender-info" style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+                <div
+                  className="reader-sender-info"
+                  style={{ display: 'flex', alignItems: 'center', gap: '10px', cursor: 'context-menu' }}
+                  onContextMenu={(e) => handleSenderContextMenu(e, selectedEmail)}
+                  title="Click dreapta pe expeditor pentru a-l adăuga în Agendă"
+                >
                   <div className="sender-avatar" style={{ width: '38px', height: '38px', fontSize: '1rem' }}>
                     {(selectedEmail.sender_name || selectedEmail.sender_email || 'U').charAt(0).toUpperCase()}
                   </div>
@@ -696,6 +753,113 @@ export default function MailView({
           </div>
         )}
       </div>
+
+      {/* Meniu contextual Click Dreapta pe Expeditor */}
+      {senderContextMenu && (
+        <div
+          onClick={(e) => e.stopPropagation()}
+          style={{
+            position: 'fixed',
+            top: senderContextMenu.y,
+            left: senderContextMenu.x,
+            zIndex: 9999,
+            background: 'var(--bg-secondary, #1e293b)',
+            border: '1px solid var(--border-color, #334155)',
+            borderRadius: '8px',
+            boxShadow: '0 10px 25px rgba(0,0,0,0.45)',
+            minWidth: '220px',
+            padding: '6px',
+            display: 'flex',
+            flexDirection: 'column',
+            gap: '2px'
+          }}
+        >
+          <div style={{ padding: '6px 10px', borderBottom: '1px solid var(--border-color)', marginBottom: '4px' }}>
+            <div style={{ fontSize: '0.8rem', fontWeight: 700, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+              {senderContextMenu.name}
+            </div>
+            <div style={{ fontSize: '0.72rem', color: '#60a5fa', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+              {senderContextMenu.email}
+            </div>
+          </div>
+
+          <button
+            type="button"
+            onClick={() => {
+              if (onAddContactFromSender) {
+                onAddContactFromSender(senderContextMenu.name, senderContextMenu.email);
+              }
+              setSenderContextMenu(null);
+            }}
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              gap: '8px',
+              padding: '8px 10px',
+              borderRadius: '5px',
+              background: 'transparent',
+              color: 'var(--text-primary)',
+              fontSize: '0.82rem',
+              textAlign: 'left'
+            }}
+            onMouseEnter={(e) => e.currentTarget.style.background = 'rgba(59, 130, 246, 0.2)'}
+            onMouseLeave={(e) => e.currentTarget.style.background = 'transparent'}
+          >
+            <UserPlus size={14} color="#34d399" />
+            <span>Adaugă în Agendă (Address Book)</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              if (onOpenCompose) {
+                onOpenCompose({ to: `${senderContextMenu.name} <${senderContextMenu.email}>` });
+              }
+              setSenderContextMenu(null);
+            }}
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              gap: '8px',
+              padding: '8px 10px',
+              borderRadius: '5px',
+              background: 'transparent',
+              color: 'var(--text-primary)',
+              fontSize: '0.82rem',
+              textAlign: 'left'
+            }}
+            onMouseEnter={(e) => e.currentTarget.style.background = 'rgba(59, 130, 246, 0.2)'}
+            onMouseLeave={(e) => e.currentTarget.style.background = 'transparent'}
+          >
+            <Mail size={14} color="#60a5fa" />
+            <span>Trimite e-mail</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              navigator.clipboard?.writeText(senderContextMenu.email);
+              setSenderContextMenu(null);
+            }}
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              gap: '8px',
+              padding: '8px 10px',
+              borderRadius: '5px',
+              background: 'transparent',
+              color: 'var(--text-primary)',
+              fontSize: '0.82rem',
+              textAlign: 'left'
+            }}
+            onMouseEnter={(e) => e.currentTarget.style.background = 'rgba(59, 130, 246, 0.2)'}
+            onMouseLeave={(e) => e.currentTarget.style.background = 'transparent'}
+          >
+            <Copy size={14} color="#94a3b8" />
+            <span>Copiază adresa de e-mail</span>
+          </button>
+        </div>
+      )}
     </div>
   );
 }

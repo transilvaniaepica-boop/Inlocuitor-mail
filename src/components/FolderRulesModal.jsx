@@ -21,8 +21,8 @@ export default function FolderRulesModal({
     if (isOpen) {
       if (initialFolderName) {
         setSelectedFolderName(initialFolderName);
-      } else if (userFolders.length > 0 && !selectedFolderName) {
-        setSelectedFolderName(userFolders[0].name);
+      } else if (!selectedFolderName) {
+        setSelectedFolderName(userFolders.length > 0 ? userFolders[0].name : 'SPAM');
       }
     }
   }, [isOpen, initialFolderName, userFolders]);
@@ -121,60 +121,58 @@ export default function FolderRulesModal({
         </div>
 
         <div style={{ padding: '20px', overflowY: 'auto', flex: 1 }}>
-          {userFolders.length === 0 ? (
-            <div style={{ padding: '20px', background: 'rgba(245, 158, 11, 0.1)', border: '1px solid rgba(245, 158, 11, 0.3)', borderRadius: '8px', color: '#fcd34d', fontSize: '0.85rem', marginBottom: '16px' }}>
-              Nu aveți încă dosare personale create. Creați mai întâi un dosar nou din bara laterală (secțiunea „Dosare Personale”), apoi puteți seta reguli de mutare automată în el.
+          <form onSubmit={handleAddRule} style={{ background: 'var(--bg-secondary)', padding: '16px', borderRadius: '8px', border: '1px solid var(--border-color)', marginBottom: '20px', display: 'flex', flexDirection: 'column', gap: '12px' }}>
+            <div style={{ display: 'grid', gridTemplateColumns: '1.2fr 1fr 1fr', gap: '12px' }}>
+              <div className="form-group">
+                <label className="form-label" style={{ fontSize: '0.78rem' }}>Adresă, Domeniu sau Text Subiect *</label>
+                <input
+                  type="text"
+                  required
+                  value={matchPattern}
+                  onChange={(e) => setMatchPattern(e.target.value)}
+                  placeholder="ex: promo@site.ro, @domeniu.ro, factură"
+                />
+              </div>
+
+              <div className="form-group">
+                <label className="form-label" style={{ fontSize: '0.78rem' }}>Unde se caută</label>
+                <select value={matchField} onChange={(e) => setMatchField(e.target.value)}>
+                  <option value="any">Oriunde (Expeditor, Destinatar, CC, Subiect)</option>
+                  <option value="sender">Doar Expeditor (From)</option>
+                  <option value="recipient">Doar Destinatar / CC</option>
+                  <option value="subject">Doar Subiect</option>
+                </select>
+              </div>
+
+              <div className="form-group">
+                <label className="form-label" style={{ fontSize: '0.78rem' }}>Mută automat în Dosarul *</label>
+                <select value={selectedFolderName} onChange={(e) => setSelectedFolderName(e.target.value)}>
+                  <option value="SPAM">Spam</option>
+                  <option value="TRASH">Coș de gunoi (Mesaje Șterse)</option>
+                  <option value="INBOX">Primite (Inbox)</option>
+                  {userFolders.map(f => (
+                    <option key={f.id} value={f.name}>{f.name}</option>
+                  ))}
+                </select>
+              </div>
             </div>
-          ) : (
-            <form onSubmit={handleAddRule} style={{ background: 'var(--bg-secondary)', padding: '16px', borderRadius: '8px', border: '1px solid var(--border-color)', marginBottom: '20px', display: 'flex', flexDirection: 'column', gap: '12px' }}>
-              <div style={{ display: 'grid', gridTemplateColumns: '1.2fr 1fr 1fr', gap: '12px' }}>
-                <div className="form-group">
-                  <label className="form-label" style={{ fontSize: '0.78rem' }}>Adresă E-mail sau Domeniu *</label>
-                  <input
-                    type="text"
-                    required
-                    value={matchPattern}
-                    onChange={(e) => setMatchPattern(e.target.value)}
-                    placeholder="ex: facturi@firma.ro sau @unicredit.ro"
-                  />
-                </div>
 
-                <div className="form-group">
-                  <label className="form-label" style={{ fontSize: '0.78rem' }}>Unde se caută</label>
-                  <select value={matchField} onChange={(e) => setMatchField(e.target.value)}>
-                    <option value="any">Expeditor, Destinatar sau CC</option>
-                    <option value="sender">Doar Expeditor (From)</option>
-                    <option value="recipient">Doar Destinatar / CC</option>
-                  </select>
-                </div>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '10px' }}>
+              <label style={{ display: 'flex', alignItems: 'center', gap: '8px', fontSize: '0.82rem', cursor: 'pointer' }}>
+                <input
+                  type="checkbox"
+                  checked={applyExisting}
+                  onChange={(e) => setApplyExisting(e.target.checked)}
+                />
+                <span>Mută imediat și mesajele deja primite care corespund</span>
+              </label>
 
-                <div className="form-group">
-                  <label className="form-label" style={{ fontSize: '0.78rem' }}>Mută automat în Dosarul *</label>
-                  <select value={selectedFolderName} onChange={(e) => setSelectedFolderName(e.target.value)}>
-                    {userFolders.map(f => (
-                      <option key={f.id} value={f.name}>{f.name}</option>
-                    ))}
-                  </select>
-                </div>
-              </div>
-
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '10px' }}>
-                <label style={{ display: 'flex', alignItems: 'center', gap: '8px', fontSize: '0.82rem', cursor: 'pointer' }}>
-                  <input
-                    type="checkbox"
-                    checked={applyExisting}
-                    onChange={(e) => setApplyExisting(e.target.checked)}
-                  />
-                  <span>Mută imediat și mesajele deja primite care corespund</span>
-                </label>
-
-                <button type="submit" className="btn btn-primary btn-sm" disabled={isSubmitting}>
-                  <Plus size={14} />
-                  <span>{isSubmitting ? 'Se salvează...' : 'Adaugă Regulă'}</span>
-                </button>
-              </div>
-            </form>
-          )}
+              <button type="submit" className="btn btn-primary btn-sm" disabled={isSubmitting}>
+                <Plus size={14} />
+                <span>{isSubmitting ? 'Se salvează...' : 'Adaugă Regulă'}</span>
+              </button>
+            </div>
+          </form>
 
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '10px' }}>
             <h4 style={{ margin: 0, fontSize: '0.95rem', fontWeight: 600 }}>Reguli Active ({rules.length})</h4>
@@ -208,12 +206,16 @@ export default function FolderRulesModal({
                     <tr key={r.id} style={{ borderBottom: '1px solid var(--border-color)' }}>
                       <td style={{ padding: '10px 14px', fontWeight: 600, color: '#93c5fd' }}>{r.match_pattern}</td>
                       <td style={{ padding: '10px 14px', color: 'var(--text-secondary)' }}>
-                        {r.match_field === 'sender' ? 'Expeditor (From)' : (r.match_field === 'recipient' ? 'Destinatar / CC' : 'Expeditor, Destinatar sau CC')}
+                        {r.match_field === 'sender'
+                          ? 'Expeditor (From)'
+                          : (r.match_field === 'recipient'
+                            ? 'Destinatar / CC'
+                            : (r.match_field === 'subject' ? 'Subiect' : 'Oriunde (Exp./Dest./CC/Subiect)'))}
                       </td>
                       <td style={{ padding: '10px 14px' }}>
-                        <span style={{ display: 'inline-flex', alignItems: 'center', gap: '5px', background: 'rgba(59, 130, 246, 0.15)', color: '#93c5fd', padding: '2px 8px', borderRadius: '4px', fontSize: '0.78rem' }}>
+                        <span style={{ display: 'inline-flex', alignItems: 'center', gap: '5px', background: r.folder_name === 'SPAM' ? 'rgba(245, 158, 11, 0.15)' : (r.folder_name === 'TRASH' ? 'rgba(239, 68, 68, 0.15)' : 'rgba(59, 130, 246, 0.15)'), color: r.folder_name === 'SPAM' ? '#fcd34d' : (r.folder_name === 'TRASH' ? '#fca5a5' : '#93c5fd'), padding: '2px 8px', borderRadius: '4px', fontSize: '0.78rem' }}>
                           <Folder size={12} />
-                          {r.folder_name}
+                          {r.folder_name === 'SPAM' ? 'Spam' : (r.folder_name === 'TRASH' ? 'Coș de gunoi' : (r.folder_name === 'INBOX' ? 'Primite' : r.folder_name))}
                         </span>
                       </td>
                       <td style={{ padding: '10px 14px', textAlign: 'right' }}>

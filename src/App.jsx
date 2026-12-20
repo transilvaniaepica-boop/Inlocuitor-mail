@@ -205,6 +205,26 @@ export default function App() {
     }
   };
 
+  const handleAddContactFromSender = async (name, email) => {
+    try {
+      const res = await fetch('/api/contacts', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        body: JSON.stringify({ name: name || email, email })
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Eroare la adăugarea în agendă');
+      if (data.alreadyExists) {
+        showToast(`"${email}" este deja salvat în Address Book.`, 'info');
+      } else {
+        showToast(`"${name || email}" a fost adăugat în Address Book!`, 'success');
+      }
+    } catch (err) {
+      showToast(err.message, 'error');
+    }
+  };
+
   const handleEmptyTrash = async () => {
     try {
       const res = await fetch('/api/emails/empty-trash', {
@@ -540,6 +560,7 @@ export default function App() {
               onToggleRead={handleToggleRead}
               onOpenCompose={handleOpenComposeWithData}
               onToggleClaim={handleToggleClaim}
+              onAddContactFromSender={handleAddContactFromSender}
               isThreaded={isThreaded}
               onToggleThreaded={() => setIsThreaded(prev => !prev)}
             />
@@ -551,6 +572,9 @@ export default function App() {
         isOpen={isUserSettingsOpen}
         onClose={() => setIsUserSettingsOpen(false)}
         currentUser={currentUser}
+        userFolders={userFolders}
+        onReloadFolders={loadUserFolders}
+        onReloadEmails={loadEmails}
         onSaved={(msg) => {
           showToast(msg, "success");
           checkCurrentUser();

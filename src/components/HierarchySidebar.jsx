@@ -2,7 +2,7 @@ import React, { useState } from 'react';
 import { 
   Folder, ChevronRight, ChevronDown, Inbox, 
   HelpCircle, Star, Send, FileEdit, Trash2,
-  FolderPlus, Filter, Mail
+  FolderPlus, Filter, Mail, ShieldAlert
 } from 'lucide-react';
 
 export default function HierarchySidebar({
@@ -189,6 +189,20 @@ export default function HierarchySidebar({
           <Trash2 size={15} style={{ marginRight: '8px', color: '#f87171' }} />
           <span className="tree-node-title">Mesaje Șterse</span>
           {folderCounts.TRASH > 0 && <span className="tree-count-badge">{folderCounts.TRASH}</span>}
+        </div>
+
+        <div
+          className={`tree-item ${selectedFolder === 'SPAM' ? 'active' : ''}`}
+          onDragOver={handleDragOver}
+          onDrop={(e) => handleDropOnFolder(e, 'SPAM')}
+          onClick={() => {
+            if (onSelectHierarchy) onSelectHierarchy('');
+            if (onSelectFolder) onSelectFolder('SPAM');
+          }}
+        >
+          <ShieldAlert size={15} style={{ marginRight: '8px', color: '#f97316' }} />
+          <span className="tree-node-title">Spam</span>
+          {folderCounts.SPAM > 0 && <span className="tree-count-badge">{folderCounts.SPAM}</span>}
         </div>
       </div>
 

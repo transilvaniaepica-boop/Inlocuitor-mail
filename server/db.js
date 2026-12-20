@@ -281,6 +281,16 @@ async function initDatabase() {
       )
     `);
 
+    // 13. ISTORIC RASPUNSURI OUT OF OFFICE (pentru evitarea buclelor / spamului)
+    await dbAsync.run(`
+      CREATE TABLE IF NOT EXISTS ooo_replies_sent (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        user_id INTEGER NOT NULL,
+        recipient_email TEXT NOT NULL,
+        sent_at DATETIME DEFAULT CURRENT_TIMESTAMP
+      )
+    `);
+
     // Indexuri
     await dbAsync.run('CREATE INDEX IF NOT EXISTS idx_emails_user ON emails(user_id)');
     await dbAsync.run('CREATE INDEX IF NOT EXISTS idx_emails_user_msg ON emails(user_id, message_id)');
@@ -310,6 +320,12 @@ async function initDatabase() {
     await safeAlter('ALTER TABLE users ADD COLUMN imap_tls INTEGER DEFAULT 1');
     await safeAlter('ALTER TABLE users ADD COLUMN failed_login_attempts INTEGER DEFAULT 0');
     await safeAlter('ALTER TABLE users ADD COLUMN locked_until DATETIME');
+    await safeAlter('ALTER TABLE users ADD COLUMN ooo_enabled INTEGER DEFAULT 0');
+    await safeAlter("ALTER TABLE users ADD COLUMN ooo_subject TEXT DEFAULT 'Răspuns automat: Absent de la birou (Out of Office)'");
+    await safeAlter("ALTER TABLE users ADD COLUMN ooo_message TEXT DEFAULT ''");
+    await safeAlter("ALTER TABLE users ADD COLUMN ooo_forward_to TEXT DEFAULT ''");
+    await safeAlter("ALTER TABLE users ADD COLUMN ooo_start_date TEXT DEFAULT ''");
+    await safeAlter("ALTER TABLE users ADD COLUMN ooo_end_date TEXT DEFAULT ''");
 
     await safeAlter("ALTER TABLE imap_settings ADD COLUMN smtp_host TEXT DEFAULT 'mail.pbasig.ro'");
     await safeAlter('ALTER TABLE imap_settings ADD COLUMN smtp_port INTEGER DEFAULT 465');
